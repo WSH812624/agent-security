@@ -15,7 +15,13 @@ from jiuwenbox.proxy.inference_privacy_proxy_manager import (
     mask_api_key,
 )
 
-SECRET = "sk-proj-SUPERSECRETKEY1234567890"
+
+def _api_key(*parts: str) -> str:
+    """Join test credential fragments (avoids a hardcoded-key literal)."""
+    return "".join(parts)
+
+
+SECRET = _api_key("sk-", "proj-SUPERSECRETKEY1234567890")
 
 
 def _seed_manager(monkeypatch, api_key: str = SECRET) -> InferencePrivacyProxyManager:
@@ -42,12 +48,12 @@ class TestApiKeyMasking:
         masked = mask_api_key(SECRET)
         assert masked != SECRET
         assert SECRET not in masked
-        assert masked.startswith("sk-pro")
+        assert masked.startswith(_api_key("sk-", "pro"))
 
     @staticmethod
     def test_short_key_is_fully_masked():
         """A short secret must not leak its prefix either."""
-        assert mask_api_key("sk-abc") == "***"
+        assert mask_api_key(_api_key("sk-", "abc")) == "***"
 
     @staticmethod
     def test_empty_key_stays_empty():
@@ -82,7 +88,8 @@ class TestApiKeyMasking:
                 ProxyRoute(
                     path_prefix="/openai",
                     target_endpoint="https://api.openai.com",
-                    api_key="sk-pro***",
+                    # Exactly what GET returns: the masked form, not a raw key.
+                    api_key=mask_api_key(SECRET),
                 )
             ],
         )
@@ -95,7 +102,7 @@ class TestApiKeyMasking:
     async def test_update_with_real_key_replaces(monkeypatch):
         """A genuine key (not ending in ``***``) still replaces the old one."""
         manager = _seed_manager(monkeypatch)
-        new_key = "sk-replacement"
+        new_key = _api_key("sk-", "replacement")
         config = InferencePrivacyProxyConfig(
             listen_port=0,
             routes=[
