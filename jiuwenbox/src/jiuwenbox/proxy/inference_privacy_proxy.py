@@ -33,6 +33,18 @@ logger = logging.getLogger(__name__)
 PLACEHOLDER = "<placeholder>"
 
 
+def _prefix_matches_path(prefix: str, path: str) -> bool:
+    """Whether ``path`` falls under ``prefix`` on a segment boundary.
+
+    ``/api`` matches ``/api`` and ``/api/chat`` but *not* ``/api-v2/chat``.
+    """
+    if not prefix:
+        return True
+    if path == prefix:
+        return True
+    return path.startswith(prefix + "/")
+
+
 @dataclass
 class ProxyRoute:
     path_prefix: str
@@ -164,33 +176,38 @@ class InferencePrivacyProxy:
 
     def _match_route(self, path: str) -> ProxyRoute | None:
         """Match request path to the longest matching enabled route.
-        
-        Longest-prefix matching ensures specific routes take precedence
-        over generic routes that could incorrectly match due to string
-        prefix collision (e.g., '/api' matching '/api-v2/chat').
-        
-        With single-level path_prefix requirement:
-        - '/api' matches '/api/chat' and '/api-v2/chat' (string prefix)
-        - '/api-v2' matches '/api-v2/chat' (longer, more specific)
-        - Request '/api-v2/chat' -> matches '/api-v2' (len=6) not '/api' (len=4)
-        
+
+        Matching is done on **path-segment boundaries**, not on raw string
+        prefixes. A plain ``str.startswith`` lets ``/api`` claim
+        ``/api-v2/chat``: the request is then rewritten to ``-v2/chat`` and
+        forwarded to the wrong upstream with the wrong API key. Treating
+        ``/api`` and ``/api/chat`` as matches while rejecting ``/api-v2``
+        is what callers expect from a "path prefix".
+
+        Longest-prefix wins, so ``/api-v2`` beats ``/api`` when both are
+        registered and the request is ``/api-v2/chat``.
+
         Args:
             path: Request path to match
-            
+
         Returns:
             ProxyRoute with longest matching prefix, or None if no match
         """
         path = path.rstrip("/")
         best_match = None
         best_length = 0
-        
+
         for route in self.config.routes:
-            if path.startswith(route.path_prefix) and self.is_route_enabled(route.path_prefix):
-                prefix_len = len(route.path_prefix)
-                if prefix_len > best_length:
-                    best_match = route
-                    best_length = prefix_len
-        
+            prefix = route.path_prefix
+            if not self.is_route_enabled(prefix):
+                continue
+            if not _prefix_matches_path(prefix, path):
+                continue
+            prefix_len = len(prefix)
+            if prefix_len > best_length:
+                best_match = route
+                best_length = prefix_len
+
         return best_match
 
     def match_route(self, path: str) -> ProxyRoute | None:
