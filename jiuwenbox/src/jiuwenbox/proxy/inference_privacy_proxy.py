@@ -383,14 +383,17 @@ class InferencePrivacyProxy:
         except Exception as e:
             self._log(f"[{conn_id}] Error: {e}")
             try:
-                error_response = (
+                # Content-Length 是字节数：异常文本常含非 ASCII（本地化系统消息、
+                # 目标主机名），按字符数写会截断/污染后续帧。
+                error_body = f"{e}".encode("utf-8", "replace")
+                error_head = (
                     "HTTP/1.1 502 Bad Gateway\r\n"
-                    "Content-Type: text/plain\r\n"
-                    f"Content-Length: {len(str(e))}\r\n"
+                    "Content-Type: text/plain; charset=utf-8\r\n"
+                    f"Content-Length: {len(error_body)}\r\n"
+                    "Connection: close\r\n"
                     "\r\n"
-                    f"{e}"
                 )
-                client_writer.write(error_response.encode())
+                client_writer.write(error_head.encode("ascii") + error_body)
                 await client_writer.drain()
             except Exception as exc:
                 logger.debug("[%s] Failed to send error response: %s", conn_id, exc)
