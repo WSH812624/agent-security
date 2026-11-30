@@ -346,11 +346,13 @@ class InferencePrivacyProxyManager:
 
             route_idx = None
             old_path_prefix = None
+            old_route = None
             for i, r in enumerate(global_instance.config.routes):
                 derived_name = r.path_prefix.lstrip("/").replace("/", "-") or "default"
                 if derived_name == name:
                     route_idx = i
                     old_path_prefix = r.path_prefix
+                    old_route = r
                     break
 
             if route_idx is None:
@@ -370,10 +372,18 @@ class InferencePrivacyProxyManager:
 
             if config.routes:
                 new_route = config.routes[0]
+                # ``get_proxy`` returns a masked key (``mask_api_key`` output,
+                # which always ends with ``***``). A client doing
+                # read-modify-write would otherwise PUT that placeholder back
+                # and silently overwrite the stored credential, so a masked
+                # value means "keep the existing key unchanged".
+                submitted_key = new_route.api_key
+                if submitted_key.endswith("***") and old_route is not None:
+                    submitted_key = old_route.api_key
                 updated_route = ProxyRoute(
                     path_prefix=old_path_prefix,
                     target_endpoint=new_route.target_endpoint,
-                    api_key=new_route.api_key,
+                    api_key=submitted_key,
                     skip_cert_verify=new_route.skip_cert_verify,
                 )
                 global_instance.config.routes[route_idx] = updated_route

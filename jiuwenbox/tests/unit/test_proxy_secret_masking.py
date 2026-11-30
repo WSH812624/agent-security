@@ -70,3 +70,42 @@ class TestApiKeyMasking:
         assert detail is not None
         assert SECRET not in repr(detail)
         assert detail["route"]["api_key"] != SECRET
+
+    @staticmethod
+    @pytest.mark.asyncio
+    async def test_update_with_masked_key_keeps_existing(monkeypatch):
+        """A masked key PUT back must not overwrite the stored credential."""
+        manager = _seed_manager(monkeypatch)
+        config = InferencePrivacyProxyConfig(
+            listen_port=0,
+            routes=[
+                ProxyRoute(
+                    path_prefix="/openai",
+                    target_endpoint="https://api.openai.com",
+                    api_key="sk-pro***",
+                )
+            ],
+        )
+        await manager.update_proxy("openai", config)
+        stored = getattr(manager, "_proxies")["default"].config.routes[0].api_key
+        assert stored == SECRET
+
+    @staticmethod
+    @pytest.mark.asyncio
+    async def test_update_with_real_key_replaces(monkeypatch):
+        """A genuine key (not ending in ``***``) still replaces the old one."""
+        manager = _seed_manager(monkeypatch)
+        new_key = "sk-replacement"
+        config = InferencePrivacyProxyConfig(
+            listen_port=0,
+            routes=[
+                ProxyRoute(
+                    path_prefix="/openai",
+                    target_endpoint="https://api.openai.com",
+                    api_key=new_key,
+                )
+            ],
+        )
+        await manager.update_proxy("openai", config)
+        stored = getattr(manager, "_proxies")["default"].config.routes[0].api_key
+        assert stored == new_key

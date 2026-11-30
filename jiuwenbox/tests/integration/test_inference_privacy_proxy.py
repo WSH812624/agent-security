@@ -25,6 +25,7 @@ from jiuwenbox.proxy.inference_privacy_proxy import (
 from jiuwenbox.proxy.inference_privacy_proxy_manager import (
     InferencePrivacyProxyManager,
     ProxyState,
+    mask_api_key,
 )
 
 NUM_THREADS = 5
@@ -1172,7 +1173,9 @@ class TestIntegrationProxyCRUD:
         assert response.status_code == 200
         
         response = await api_client.get("/api/v1/proxies/int-update")
-        assert response.json()["route"]["api_key"] == "new-key"
+        # The read API must return a masked key, never the raw credential.
+        assert response.json()["route"]["api_key"] == mask_api_key("new-key")
+        assert response.json()["route"]["api_key"] != "new-key"
 
 
 class TestIntegrationProxyLifecycle:
