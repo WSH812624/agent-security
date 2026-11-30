@@ -1,0 +1,72 @@
+# Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
+"""Regression tests for control-plane credential masking."""
+
+from __future__ import annotations
+
+import pytest
+
+from jiuwenbox.proxy.inference_privacy_proxy import (
+    InferencePrivacyProxyConfig,
+    ProxyRoute,
+)
+from jiuwenbox.proxy.inference_privacy_proxy_manager import (
+    InferencePrivacyProxyManager,
+    ProxyInstance,
+    mask_api_key,
+)
+
+SECRET = "sk-proj-SUPERSECRETKEY1234567890"
+
+
+def _seed_manager(monkeypatch, api_key: str = SECRET) -> InferencePrivacyProxyManager:
+    """Install a manager holding one route, bypassing the listen_port guard."""
+    manager = InferencePrivacyProxyManager()
+    manager.reset()
+    config = InferencePrivacyProxyConfig(
+        listen_port=0,
+        routes=[
+            ProxyRoute(
+                path_prefix="/openai",
+                target_endpoint="https://api.openai.com",
+                api_key=api_key,
+            )
+        ],
+    )
+    monkeypatch.setattr(manager, "_proxies", {"default": ProxyInstance(config=config)})
+    return manager
+
+
+class TestApiKeyMasking:
+    @staticmethod
+    def test_long_key_keeps_only_a_short_prefix():
+        masked = mask_api_key(SECRET)
+        assert masked != SECRET
+        assert SECRET not in masked
+        assert masked.startswith("sk-pro")
+
+    @staticmethod
+    def test_short_key_is_fully_masked():
+        """A short secret must not leak its prefix either."""
+        assert mask_api_key("sk-abc") == "***"
+
+    @staticmethod
+    def test_empty_key_stays_empty():
+        assert mask_api_key("") == ""
+
+    @staticmethod
+    @pytest.mark.asyncio
+    async def test_list_proxies_never_returns_the_raw_key(monkeypatch):
+        manager = _seed_manager(monkeypatch)
+        listed = await manager.list_proxies()
+        rendered = repr(listed)
+        assert SECRET not in rendered
+
+    @staticmethod
+    @pytest.mark.asyncio
+    async def test_get_proxy_never_returns_the_raw_key(monkeypatch):
+        """``GET /proxies/{name}`` used to return the key verbatim."""
+        manager = _seed_manager(monkeypatch)
+        detail = await manager.get_proxy("openai")
+        assert detail is not None
+        assert SECRET not in repr(detail)
+        assert detail["route"]["api_key"] != SECRET

@@ -63,6 +63,23 @@ class ProxyInstance:
         return sum(1 for s in self.route_states.values() if s == ProxyState.RUNNING)
 
 
+def mask_api_key(api_key: str) -> str:
+    """Return ``api_key`` in a form that is safe to hand to an API client.
+
+    These routes are readable over plain HTTP by anyone who can reach the
+    control plane, so the injected upstream credential must never travel
+    back out in a response body. Only a short prefix is retained to let an
+    operator tell two keys apart; short keys are masked entirely because
+    revealing even the first few characters of a low-entropy secret is
+    enough to make it guessable.
+    """
+    if not api_key:
+        return ""
+    if len(api_key) <= 12:
+        return "***"
+    return api_key[:6] + "***"
+
+
 class InferencePrivacyProxyManager:
     def __init__(self) -> None:
         self._proxies: dict[str, ProxyInstance] = {}
@@ -102,7 +119,7 @@ class InferencePrivacyProxyManager:
                     "route": {
                         "path_prefix": route.path_prefix,
                         "target_endpoint": route.target_endpoint,
-                        "api_key": route.api_key[:10] + "..." if len(route.api_key) > 10 else route.api_key,
+                        "api_key": mask_api_key(route.api_key),
                     },
                     "created_at": global_instance.created_at.isoformat() if global_instance.created_at else None,
                     "started_at": global_instance.started_at.isoformat() if global_instance.started_at else None,
@@ -129,7 +146,7 @@ class InferencePrivacyProxyManager:
                         "route": {
                             "path_prefix": route.path_prefix,
                             "target_endpoint": route.target_endpoint,
-                            "api_key": route.api_key,
+                            "api_key": mask_api_key(route.api_key),
                             "skip_cert_verify": route.skip_cert_verify,
                             "target_host": route.target_host,
                             "target_port": route.target_port,
