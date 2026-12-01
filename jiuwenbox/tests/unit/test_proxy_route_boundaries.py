@@ -50,3 +50,24 @@ class TestRouteMatchingBoundaries:
     def test_trailing_slash_does_not_change_match():
         proxy = _proxy(_route("/api"))
         assert proxy.match_route("/api/") is not None
+
+    @staticmethod
+    def test_query_string_on_route_root_still_matches():
+        """``/api?x=1`` must match ``/api``; a query is not part of the path."""
+        proxy = _proxy(_route("/api"))
+        assert proxy.match_route("/api?x=1") is not None
+        assert proxy.match_route("/api/chat?x=1") is not None
+
+    @staticmethod
+    def test_query_string_respects_segment_boundary():
+        """``/api-v2/chat?x=1`` must not fall back to the ``/api`` route."""
+        generic = _route("/api")
+        specific = _route("/api-v2")
+        for routes in ((generic, specific), (specific, generic)):
+            proxy = _proxy(*routes)
+            assert proxy.match_route("/api-v2/chat?x=1") is specific
+
+    @staticmethod
+    def test_fragment_is_ignored_for_matching():
+        proxy = _proxy(_route("/api"))
+        assert proxy.match_route("/api#frag") is not None

@@ -22,7 +22,7 @@ import re
 import ssl
 from dataclasses import dataclass, field
 from typing import Callable
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 from jiuwenbox.logging_config import configure_logging
 
@@ -187,6 +187,10 @@ class InferencePrivacyProxy:
         Longest-prefix wins, so ``/api-v2`` beats ``/api`` when both are
         registered and the request is ``/api-v2/chat``.
 
+        Query strings and fragments are not part of the path: ``/api?x=1``
+        must match the ``/api`` route just like ``/api`` does, and
+        ``/api/chat?x=1`` must match ``/api`` (never 404 on a route root).
+
         Args:
             path: Request path to match
 
@@ -194,7 +198,7 @@ class InferencePrivacyProxy:
             ProxyRoute with longest matching prefix, or None if no match
 
         """
-        path = path.rstrip("/")
+        path = urlsplit(path).path.rstrip("/")
         best_match = None
         best_length = 0
 
@@ -217,13 +221,25 @@ class InferencePrivacyProxy:
 
     @staticmethod
     def _rewrite_path(path: str, route: ProxyRoute) -> str:
-        """Rewrite request path by stripping prefix and adding target base path."""
-        path = path.rstrip("/")
-        stripped = path[len(route.path_prefix):]
-        
+        """Rewrite request path by stripping prefix and adding target base path.
+
+        The query string / fragment travel with the request and are appended
+        back after the prefix swap, so ``/openai?version=1`` against a route
+        with target base path ``/v1`` becomes ``/v1?version=1`` rather than
+        losing the query.
+        """
+        parsed = urlsplit(path)
+        suffix = parsed.path.rstrip("/")
+        if parsed.query:
+            suffix += "?" + parsed.query
+        if parsed.fragment:
+            suffix += "#" + parsed.fragment
+
+        stripped = suffix[len(route.path_prefix):]
+
         if not stripped:
             return route.target_base_path or "/"
-        
+
         if route.target_base_path:
             return route.target_base_path + stripped
         return stripped
