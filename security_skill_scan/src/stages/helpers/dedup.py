@@ -50,10 +50,13 @@ def dedup_findings(findings: list[Finding]) -> list[Finding]:
             out.append(f)
         else:
             survivor = out[idx]
-            # Merge the duplicate's rule_id into survivor.refers_to.
+            # Merge the duplicate's source chain into survivor.refers_to.
             merged_refs = tuple(
-                rid for rid in (*survivor.refers_to, f.rule_id)
-                if rid
+                dict.fromkeys(
+                    rid
+                    for rid in (*survivor.refers_to, *f.refers_to, f.rule_id)
+                    if rid
+                )
             )
             # Finding is frozen — rebuild with extended refers_to.
             out[idx] = Finding(
