@@ -530,6 +530,31 @@ def _snapshot_copy_windows_security(source: str, destination: str) -> None:
     from ctypes import wintypes
 
     api = ctypes.WinDLL("advapi32", use_last_error=True)
+    security_information = 7  # OWNER | GROUP | DACL
+    get_raw = api.GetFileSecurityW
+    get_raw.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p,
+                        wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    get_raw.restype = wintypes.BOOL
+
+    def read_descriptor(path: str):
+        needed = wintypes.DWORD()
+        get_raw(path, security_information, None, 0, ctypes.byref(needed))
+        if not needed.value:
+            raise ctypes.WinError(ctypes.get_last_error())
+        raw = ctypes.create_string_buffer(needed.value)
+        if not get_raw(path, security_information, raw, needed.value, ctypes.byref(needed)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return raw
+
+    # Setting an already-matching owner or group still requires WRITE_OWNER.
+    # A same-directory temporary file often inherits the exact same descriptor.
+    try:
+        if read_descriptor(source).raw == read_descriptor(destination).raw:
+            return
+    except OSError:
+        # A failed comparison still requires an explicit security copy.
+        pass
+
     get = api.GetNamedSecurityInfoW
     get.argtypes = [
         wintypes.LPWSTR,
@@ -542,7 +567,7 @@ def _snapshot_copy_windows_security(source: str, destination: str) -> None:
     put.argtypes = [wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD, *([ctypes.c_void_p] * 4)]
     put.restype = wintypes.DWORD
     owner, group, dacl, descriptor = (ctypes.c_void_p() for _ in range(4))
-    information = 7  # OWNER | GROUP | DACL
+    information = security_information
     error = get(str(source), 1, information, ctypes.byref(owner), ctypes.byref(group),
                 ctypes.byref(dacl), None, ctypes.byref(descriptor))
     if error:
@@ -566,21 +591,11 @@ def _snapshot_copy_windows_security(source: str, destination: str) -> None:
         else:
             # The named getter can annotate legacy ACEs as inherited. Read the
             # raw descriptor so copying it does not change their future behavior.
-            get_raw = api.GetFileSecurityW
-            get_raw.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p,
-                                wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
-            get_raw.restype = wintypes.BOOL
-            needed = wintypes.DWORD()
-            get_raw(str(source), 7, None, 0, ctypes.byref(needed))
-            if not needed.value:
-                raise ctypes.WinError(ctypes.get_last_error())
-            raw = ctypes.create_string_buffer(needed.value)
-            if not get_raw(str(source), 7, raw, needed.value, ctypes.byref(needed)):
-                raise ctypes.WinError(ctypes.get_last_error())
+            original = read_descriptor(source)
             put_legacy = api.SetFileSecurityW
             put_legacy.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p]
             put_legacy.restype = wintypes.BOOL
-            if not put_legacy(str(destination), information, raw):
+            if not put_legacy(str(destination), information, original):
                 raise ctypes.WinError(ctypes.get_last_error())
     finally:
         free = ctypes.WinDLL("kernel32").LocalFree

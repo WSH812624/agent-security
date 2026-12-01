@@ -643,7 +643,7 @@ network:
 | `read` | 返回文件是否存在、SHA-256 与大小；路由再附 `content_base64`。 |
 | `compare_replace` | 要求同时给出 `options.expected_exists` 与 `options.expected_content_sha256`，在同一把锁下比较后，用临时文件加原子替换发布。 |
 
-冲突返回 `conflict`，锁超时返回 `lock_timeout`，写入传输失败返回 `outcome_unknown` 且不应重放。路径必须是绝对路径，不能经过符号链接或重解析点；单文件上限 256 MiB。该能力目前由 bubblewrap 运行时实现，其它运行时返回 `unsupported`。
+冲突返回 `conflict`，锁超时返回 `lock_timeout`。读取传输失败返回 `transport_failure`。写入传输失败返回 `outcome_unknown`，不应重放。路径必须是绝对路径，不能经过符号链接或重解析点。单文件上限为 256 MiB。bubblewrap 和 Windows 运行时均支持该接口。未实现该接口的运行时返回 `unsupported`。
 
 ## 在 jiuwenswarm 中通过配置文件启用 jiuwenbox
 
