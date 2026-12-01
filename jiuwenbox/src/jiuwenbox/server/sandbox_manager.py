@@ -56,6 +56,7 @@ from jiuwenbox.server.runtime.registry import (
     resolve_runtime_name,
 )
 from jiuwenbox.server.workspace import JIUWENBOX_HOME
+from jiuwenbox.supervisor.win_acl_ownership import WindowsAclCleanupError, WindowsAclOwnershipConflict
 
 configure_logging()
 logger = logging.getLogger(__name__)
@@ -646,6 +647,8 @@ class SandboxManager:
                 ref.error_message = str(e)
                 logger.error("Failed to create sandbox %s: %s", sandbox_id, e)
                 self._save_state(ref)
+            if isinstance(e, WindowsAclOwnershipConflict):
+                raise
 
         return ref
 
@@ -705,6 +708,9 @@ class SandboxManager:
             logger.error("Failed to start sandbox %s: %s", sandbox_id, e, exc_info=True)
             ref.phase = SandboxPhase.ERROR
             ref.error_message = str(e)
+            if isinstance(e, (WindowsAclOwnershipConflict, WindowsAclCleanupError)):
+                self._save_state(ref)
+                raise
 
         self._save_state(ref)
         self.audit.log(AuditEventType.SANDBOX_STARTED, sandbox_id)
@@ -716,7 +722,11 @@ class SandboxManager:
 
     async def _stop_sandbox_unlocked(self, sandbox_id: str) -> SandboxRef:
         ref = self._get_sandbox(sandbox_id)
-        await self.runtime.stop(sandbox_id)
+        try:
+            await self.runtime.stop(sandbox_id)
+        except WindowsAclCleanupError as exc:
+            self._record_acl_cleanup_failure(ref, exc)
+            raise
         ref.phase = SandboxPhase.STOPPED
         ref.pid = None
         self._save_state(ref)
@@ -737,7 +747,12 @@ class SandboxManager:
         # Cleanup can wait on processes and namespace teardown. Keep it outside
         # the global state lock so deleting one sandbox does not block unrelated
         # sandbox operations.
-        await self.runtime.cleanup(sandbox_id)
+        try:
+            await self.runtime.cleanup(sandbox_id)
+        except WindowsAclCleanupError as exc:
+            async with self._lock:
+                self._record_acl_cleanup_failure(ref, exc)
+            raise
         self.policy_engine.delete_sandbox_policy(sandbox_id)
         self.audit.log(AuditEventType.SANDBOX_DELETED, sandbox_id)
 
@@ -745,6 +760,12 @@ class SandboxManager:
             self._sandboxes.pop(sandbox_id, None)
             self._policies.pop(sandbox_id, None)
             self._delete_state(sandbox_id)
+
+    def _record_acl_cleanup_failure(self, ref: SandboxRef, exc: WindowsAclCleanupError) -> None:
+        ref.phase = SandboxPhase.ERROR
+        ref.pid = None
+        ref.error_message = str(exc)
+        self._save_state(ref)
 
     async def exec_in_sandbox(
         self,
@@ -1367,6 +1388,26 @@ class SandboxManager:
         pattern: str,
         exclude_patterns: list[str] | None = None,
     ) -> list[dict[str, object]]:
+        if self._runtime_name == "windows":
+            await self._enforce_path_policy(sandbox_id, sandbox_path, op="read")
+            async with self._lock:
+                ref = self._get_sandbox(sandbox_id)
+                if ref.phase != SandboxPhase.READY:
+                    raise SandboxStateError(f"Cannot search sandbox '{sandbox_id}': state is {ref.phase.value}")
+                self._mark_active(ref)
+            try:
+                items = await self.runtime.search_files(sandbox_id, sandbox_path, pattern, exclude_patterns)
+            except FileNotFoundError:
+                raise
+            except NotADirectoryError as exc:
+                raise SandboxStateError(f"Sandbox path '{sandbox_path}' is not a directory") from exc
+            except OSError as exc:
+                raise SandboxStateError(f"Failed to search files in '{sandbox_path}': {exc}") from exc
+            self.audit.log(
+                AuditEventType.FILE_SEARCH, sandbox_id,
+                path=sandbox_path, pattern=pattern, ok=True, result_count=len(items),
+            )
+            return items
         script = textwrap.dedent(
             """
             import datetime

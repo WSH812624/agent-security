@@ -63,6 +63,7 @@ REQUEST_TYPE_WRITE_FILE = "write_file"
 REQUEST_TYPE_READ_FILE = "read_file"
 REQUEST_TYPE_FILE_SNAPSHOT = "file_snapshot"
 REQUEST_TYPE_LIST_DIR = "list_dir"
+REQUEST_TYPE_SEARCH_FILES = "search_files"  # Windows runner
 REQUEST_TYPE_EXEC_BACKGROUND = "exec_background"
 REQUEST_TYPE_BG_STATUS = "bg_status"
 REQUEST_TYPE_BG_KILL = "bg_kill"
@@ -86,6 +87,9 @@ MAX_STDIN_BYTES = 64 * 1024 * 1024          # 64 MiB stdin upper bound
 MAX_STDOUT_BYTES = 64 * 1024 * 1024         # 64 MiB stdout upper bound
 MAX_STDERR_BYTES = 64 * 1024 * 1024         # 64 MiB stderr upper bound
 MAX_FILE_BYTES = 256 * 1024 * 1024          # 256 MiB read/write upper bound
+WINDOWS_SEARCH_TIMEOUT_SECONDS = 30.0
+MAX_SEARCH_RESPONSE_BYTES = 4 * 1024 * 1024
+MAX_SEARCH_RESULTS = 10_000
 
 ACCEPT_BACKLOG = 128
 

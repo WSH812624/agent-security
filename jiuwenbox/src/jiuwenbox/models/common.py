@@ -30,6 +30,7 @@ class AuditEventType(str, enum.Enum):
     EXEC_COMMAND = "exec_command"
     KILL_BACKGROUND_JOB = "kill_background_job"
     FILE_TRANSFER = "file_transfer"
+    FILE_SEARCH = "file_search"
 
 
 class AuditEvent(BaseModel):

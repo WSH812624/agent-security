@@ -24,6 +24,7 @@ from jiuwenbox.models.sandbox import (
     SandboxRef,
     SandboxSpec,
 )
+from jiuwenbox.server.runtime.errors import LimitExceededError
 from jiuwenbox.server.sandbox_manager import (
     SandboxBackgroundExecRequest,
     SandboxExecRequest,
@@ -345,4 +346,6 @@ async def search_files(
         )
     except FileNotFoundError:
         return JSONResponse(status_code=404, content={"error": f"Directory not found: {sandbox_path}"})
+    except LimitExceededError as exc:
+        return JSONResponse(status_code=exc.status_code, content=exc.to_dict())
     return {"items": items}

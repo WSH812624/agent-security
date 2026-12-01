@@ -285,9 +285,9 @@ UDS-related env vars:
 | `JIUWENBOX_UDS_HOST_DIR` | `/tmp/jiuwenbox-sock` | Host directory bind-mounted by `run_docker.sh` to expose the socket. |
 | `JIUWENBOX_UDS_CONTAINER_DIR` | `/run/jiuwenbox` | Container-side mount point; must match the directory in `JIUWENBOX_LISTEN`'s socket path. |
 
-### API authentication (opt-in)
+### API authentication
 
-When `JIUWENBOX_API_TOKEN` is set, every HTTP endpoint (including `/health`, `/api/v1/*`, and `/mcp`) requires:
+Windows requires a token at service startup. On other platforms, configuring a token enables authentication. Every authenticated HTTP endpoint (including `/health`, `/api/v1/*`, and `/mcp`) requires:
 
 ```http
 Authorization: Bearer <token>
@@ -307,7 +307,8 @@ curl -H "Authorization: Bearer $JIUWENBOX_API_TOKEN" http://127.0.0.1:8321/healt
 
 | Variable / flag | Notes |
 | --- | --- |
-| `JIUWENBOX_API_TOKEN` | Shared by server and CLI; unset = auth disabled |
+| `JIUWENBOX_API_TOKEN` | Shared by server and CLI. Required on Windows unless set with the launch flag. |
+| `JIUWENBOX_CORS_ORIGINS` | Comma-separated exact HTTP(S) origins for cross-origin browser access on Windows. |
 | `jiuwenbox-server --api-token` | Launch flag; overrides env |
 | `jiuwenbox --api-token` | CLI flag; overrides env |
 

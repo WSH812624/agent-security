@@ -8,6 +8,7 @@ import logging
 import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
@@ -15,11 +16,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
-from jiuwenbox.logging_config import configure_logging
 from jiuwenbox import __version__
-from jiuwenbox.server.auth import BearerTokenAuthMiddleware, get_configured_token
-from jiuwenbox.server.audit_logger import AuditLogger
+from jiuwenbox.logging_config import configure_logging
 from jiuwenbox.models.sandbox import InvalidJobIdError, InvalidSandboxIdError
+from jiuwenbox.server.audit_logger import AuditLogger
+from jiuwenbox.server.auth import BearerTokenAuthMiddleware, consume_service_token
+from jiuwenbox.server.cors import BrowserOriginMiddleware, get_cors_origins
+from jiuwenbox.server.policy_engine import PolicyValidationError
+from jiuwenbox.server.policy_reader import PolicyReader
+from jiuwenbox.server.proxy_manager import ProxyManager
 from jiuwenbox.server.runtime.base import BackgroundJobNotFoundError, RuntimeAdapter
 from jiuwenbox.server.sandbox_manager import (
     SandboxConflictError,
@@ -27,9 +32,7 @@ from jiuwenbox.server.sandbox_manager import (
     SandboxNotFoundError,
     SandboxStateError,
 )
-from jiuwenbox.server.policy_reader import PolicyReader
-from jiuwenbox.server.proxy_manager import ProxyManager
-from jiuwenbox.server.policy_engine import PolicyValidationError
+from jiuwenbox.supervisor.win_acl_ownership import WindowsAclCleanupError, WindowsAclOwnershipConflict
 
 
 def _lazy_enable_child_subreaper() -> None:
@@ -308,9 +311,9 @@ async def _start_windows_backend(policy_reader: PolicyReader) -> None:
     The existing soft-delete broker fallback is unchanged.
     """
     global _win_proxy_task, _win_proxy_stop_event
-    from jiuwenbox.supervisor import win_proxy, win_setup
+    from jiuwenbox.supervisor import win_proxy, win_setup, win_softdelete
 
-    # 1. Environment preparation (elevates only when required).
+    # 1. Validate the policy and Guard bundle before machine setup.
     try:
         root_policy = policy_reader.load_policy()
         _preinstall = win_setup.collect_preinstall_paths(root_policy)
@@ -320,6 +323,9 @@ async def _start_windows_backend(policy_reader: PolicyReader) -> None:
     except Exception:  # noqa: BLE001
         logger.exception("Windows policy 读取失败, 不执行 setup")
         raise
+
+    if root_policy.windows.network.mode == "wfp_loopback_proxy":
+        await asyncio.to_thread(win_softdelete.validated_dns_guard_libraries)
 
     try:
         win_setup.ensure_windows_setup(
@@ -334,6 +340,15 @@ async def _start_windows_backend(policy_reader: PolicyReader) -> None:
             "ensure_windows_setup 失败; Windows 沙箱启动终止",
         )
         raise
+
+    fs = root_policy.windows.filesystem
+    sandbox_sid = win_setup.get_sandbox_user_sid()
+    if sandbox_sid:
+        await asyncio.to_thread(
+            win_setup.revoke_stale_acl,
+            [*_preinstall, *fs.allow_read, *fs.allow_write, *fs.deny_read, *fs.deny_write],
+            sandbox_user_sid=sandbox_sid,
+        )
 
     # 2. Egress proxy (egress rules from the root policy's windows.network).
     try:
@@ -360,9 +375,7 @@ async def _start_windows_backend(policy_reader: PolicyReader) -> None:
             permitted_loopback_ports,
             start_broker,
         )
-        from jiuwenbox.supervisor.win_softdelete import enabled_from_environ
-
-        if enabled_from_environ():
+        if win_softdelete.enabled_from_environ():
             start_broker(permitted_loopback_ports(_proxy_start, _proxy_end))
     except Exception:  # noqa: BLE001
         logger.exception(
@@ -390,7 +403,21 @@ async def _stop_windows_backend() -> None:
             task.cancel()
 
 
-async def lifespan(_application: FastAPI):
+@asynccontextmanager
+async def lifespan(application: FastAPI):
+    if sys.platform == "win32":
+        application.state.api_token = consume_service_token()
+    try:
+        with ExitStack() as startup:
+            async with _service_lifespan(application, startup):
+                yield
+    finally:
+        if sys.platform == "win32":
+            application.state.api_token = None
+
+
+@asynccontextmanager
+async def _service_lifespan(_application: FastAPI, startup: ExitStack):
     global _sandbox_manager, _proxy_manager, _proxy_only_mode
     # Both of these have to run after uvicorn has spun up its event loop -
     # ``set_default_executor`` requires a running loop, and raising NOFILE is
@@ -421,6 +448,9 @@ async def lifespan(_application: FastAPI):
         # filters, preinstalled read ACLs) and start the egress proxy before
         # the manager is built so the runtime adapter can rely on both.
         if sys.platform == "win32":
+            from jiuwenbox.server.runner_python import runner_environment, standalone_runner_settings
+
+            startup.enter_context(runner_environment(await asyncio.to_thread(standalone_runner_settings)))
             await _start_windows_backend(policy_reader)
         # Become the subreaper for our descendant tree *before* any sandbox
         # spawns bwrap. PR_SET_CHILD_SUBREAPER only affects *future*
@@ -453,8 +483,6 @@ async def lifespan(_application: FastAPI):
             )
     _proxy_manager = ProxyManager(policy_reader=policy_reader)
     logger.info("box-server started (version %s)", __version__)
-    if get_configured_token() is not None:
-        logger.info("API authentication enabled")
     await _proxy_manager.start()
     # 在 proxy 起来之后、yield (接受请求) 之前给 UDS 打权限: 此刻 uvicorn 已
     # 经 bind 并 listen 完成, socket inode 必然存在; 改 mode 不会和首个请求
@@ -549,14 +577,18 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
-    application.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
-    application.add_middleware(BearerTokenAuthMiddleware)
+    if sys.platform == "win32":
+        application.add_middleware(BearerTokenAuthMiddleware)
+        application.add_middleware(BrowserOriginMiddleware, allow_origins=get_cors_origins())
+    else:
+        application.add_middleware(
+            CORSMiddleware,
+            allow_origins=["*"],
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
+        application.add_middleware(BearerTokenAuthMiddleware)
 
     @application.exception_handler(SandboxNotFoundError)
     async def not_found_handler(request: Request, exc: SandboxNotFoundError):
@@ -568,6 +600,11 @@ def create_app() -> FastAPI:
 
     @application.exception_handler(SandboxConflictError)
     async def conflict_error_handler(request: Request, exc: SandboxConflictError):
+        return JSONResponse(status_code=409, content={"error": str(exc)})
+
+    @application.exception_handler(WindowsAclOwnershipConflict)
+    @application.exception_handler(WindowsAclCleanupError)
+    async def windows_acl_error(request: Request, exc: RuntimeError):
         return JSONResponse(status_code=409, content={"error": str(exc)})
 
     @application.exception_handler(InvalidSandboxIdError)

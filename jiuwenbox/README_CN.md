@@ -84,6 +84,12 @@ sudo apt-get install -y bubblewrap iproute2 iptables nftables python3-pip python
 
 `GET /api/v1/capabilities` 返回每个运行时的可用性与能力集，包括本地 PID、后台任务、快速文件 IO、递归搜索、文件 ACL、进程树约束、出站过滤和软删除。
 
+独立 Windows 服务会在启动前探测可导入 JiuwenBox 的标准 CPython，可通过 `JIUWENBOX_RUNNER_PYTHON` 指定。服务的预装检查会覆盖选中的解释器和 JiuwenBox 包路径。
+
+同一 Windows 服务内，文件策略一致的重叠 ACL 根可共享。规则冲突或同一用户的其他 JiuwenBox 服务已占用重叠根时返回 `409`。停止或删除时如撤销 ACL 失败，服务保留失败状态和待回收记录，便于重试。
+
+Windows `wfp_loopback_proxy` 模式还启用 Runner DNS Guard。它通过命名管道按当前沙箱的出站域名策略裁决 Winsock 和 DNS Client 查询，可和软删除并用。升级时须同步安装为该版本构建的 `agent-security-dll` 包。Windows 后端在启动时校验 x64 和 x86 Guard DLL 的 `standalone_dns_guard` 能力，Runner 启动时还会确认 DNS Guard 就绪。代理和每个沙箱的 DNS Guard 分别计量通过显式通配规则放行的子域名。仅由默认放行策略准入的域名不消耗这项配额。DNS hook 的覆盖取决于进程和解析 API，WFP 仍负责网络连接边界。
+
 首次使用 Windows 运行时，需要管理员先完成安装与校验：
 
 - 创建本地账户 `jbx-sandbox` 与组 `jbx-sandbox-users`。
@@ -255,9 +261,9 @@ UDS 相关环境变量：
 | `JIUWENBOX_UDS_HOST_DIR` | `/tmp/jiuwenbox-sock` | `run_docker.sh` 把宿主 socket 目录挂载到容器内的位置。 |
 | `JIUWENBOX_UDS_CONTAINER_DIR` | `/run/jiuwenbox` | 容器内挂载点，必须与 `JIUWENBOX_LISTEN` 里 socket 路径所在的目录一致。 |
 
-### API 认证（opt-in）
+### API 认证
 
-设置 `JIUWENBOX_API_TOKEN` 后，所有 HTTP 端点（含 `/health`、`/api/v1/*`、`/mcp`）均要求请求头：
+Windows 服务启动时必须配置令牌。其他平台配置令牌后启用认证，所有 HTTP 端点（含 `/health`、`/api/v1/*`、`/mcp`）均要求请求头：
 
 ```http
 Authorization: Bearer <token>
@@ -281,7 +287,8 @@ curl -H "Authorization: Bearer $JIUWENBOX_API_TOKEN" http://127.0.0.1:8321/healt
 
 | 变量 / 参数 | 说明 |
 | --- | --- |
-| `JIUWENBOX_API_TOKEN` | 服务端与 CLI **共用**；未设置 = 不启用认证 |
+| `JIUWENBOX_API_TOKEN` | 服务端与 CLI 共用。Windows 可通过此变量或启动参数配置。 |
+| `JIUWENBOX_CORS_ORIGINS` | Windows 上允许的浏览器跨源 HTTP(S) Origin，以逗号分隔。 |
 | `jiuwenbox-server --api-token` | 启动参数，优先级高于 env |
 | `jiuwenbox --api-token` | CLI 参数，优先级高于 env |
 
