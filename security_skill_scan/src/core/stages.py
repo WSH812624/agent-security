@@ -261,7 +261,8 @@ class StageRegistry:
         """Names of all built-in default stages in topological order.
 
         The order matches the DAG levels:
-        Level 0 (sources): regex_code, regex_txt, semgrep, llm_discovery_code, llm_discovery_text, llm_tp4, file_integrity
+        Level 0 (sources): regex_code, regex_txt, semgrep,
+        llm_discovery_code, llm_discovery_text, llm_tp4, file_integrity
         Level 1 (validators): code_validate, llm_validate
         Level 2 (aggregator): summary
         """

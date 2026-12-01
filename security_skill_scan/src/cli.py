@@ -33,6 +33,7 @@ import argparse
 import asyncio
 import dataclasses
 import json
+import logging
 import sys
 from collections import Counter
 from collections.abc import Sequence
@@ -44,6 +45,18 @@ from security_skill_scan.core.orchestrator import scan_package, scan_skill
 from security_skill_scan.core.types import TARGET_KIND_PACKAGE, TARGET_KIND_SKILL
 
 __all__ = ["main"]
+
+
+def _write_stream(stream, text: str) -> None:
+    """Write *text* plus a newline to *stream* through logging."""
+    output = logging.getLogger("security_skill_scan.cli.output")
+    output.handlers.clear()
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    output.addHandler(handler)
+    output.setLevel(logging.INFO)
+    output.propagate = False
+    output.info(text)
 
 
 # Index 0 = most severe. Used by --fail-on and pretty-text layout.
@@ -224,13 +237,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     except KeyboardInterrupt:
         return 130
     except Exception as exc:  # CLI converts any failure into exit 2
-        print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        _write_stream(sys.stderr, f"error: {type(exc).__name__}: {exc}")
         return 2
 
     if args.json_output:
-        print(json.dumps(_to_jsonable(result), indent=2, default=str))
+        _write_stream(sys.stdout, json.dumps(_to_jsonable(result), indent=2, default=str))
     else:
-        print(_format_text(result))
+        _write_stream(sys.stdout, _format_text(result))
 
     return _exit_code(result, args.fail_on)
 
