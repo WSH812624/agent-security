@@ -23,6 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from jiuwenbox.api.limits import clamp_exec_timeout
 from jiuwenbox.logging_config import configure_logging
 from jiuwenbox.models.common import AuditEventType
 from jiuwenbox.models.policy import SecurityPolicy, TimeoutPolicy
@@ -765,12 +766,17 @@ class SandboxManager:
         # pre-call ``EXEC_COMMAND`` was dropped: it doubled the JSONL
         # volume without adding any information not already present here.
         start = time.monotonic()
+        # ``request.timeout`` comes straight off the wire. Clamping here (and
+        # not in each route) covers every caller - HTTP, MCP, CLI, and the
+        # internal fallback helpers - and keeps a negative or absurd value
+        # from reaching the daemon's ``communicate(timeout=...)``.
+        effective_timeout = clamp_exec_timeout(request.timeout)
         runtime_request = RuntimeExecRequest(
             command=request.command,
             workdir=request.workdir,
             env=request.env,
             stdin_data=request.stdin_data,
-            timeout=request.timeout,
+            timeout=effective_timeout,
         )
         try:
             result = await self.runtime.exec(sandbox_id, runtime_request)
