@@ -192,6 +192,7 @@ class InferencePrivacyProxy:
 
         Returns:
             ProxyRoute with longest matching prefix, or None if no match
+
         """
         path = path.rstrip("/")
         best_match = None
