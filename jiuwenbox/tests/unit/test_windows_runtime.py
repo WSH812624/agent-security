@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import socket
 import sys
+from unittest.mock import Mock
 
 import pytest
 
@@ -27,8 +28,9 @@ from jiuwenbox.server.runtime.windows.runtime import (
     _alloc_loopback_port,
     _summarize_command,
 )
-from jiuwenbox.supervisor.win_proxy import EgressFilter
 from jiuwenbox.supervisor import win_exec
+from jiuwenbox.supervisor.win_dns_guard import DnsGuardPolicy
+from jiuwenbox.supervisor.win_proxy import EgressFilter
 
 
 class TestPlatformGuard:
@@ -137,6 +139,56 @@ class TestEgressFilter:
     def test_default_deny_rejects_without_rules(self):
         f = self._filter(NetworkRulePolicy(default="deny"))
         assert f.allow("example.com", 443) == (False, "default deny (no allow rules)")
+
+    @pytest.mark.parametrize("allow_rule", [
+        {"allowed_ips": [cidr(ipv4(192, 0, 2, 0), 24)]},
+        {"allowed_ports": [443]},
+    ])
+    def test_address_rules_do_not_authorize_dns(self, monkeypatch, allow_rule):
+        resolver = Mock(side_effect=AssertionError("unexpected DNS resolution"))
+        monkeypatch.setattr(socket, "getaddrinfo", resolver)
+        f = self._filter(NetworkRulePolicy(default="deny", **allow_rule))
+
+        assert f.check_destination("unlisted.example", 443) == (
+            False, "domain resolution not allowed under default deny", [],
+        )
+        assert f.check_destination(ipv4(192, 0, 2, 10), 443)[0]
+        resolver.assert_not_called()
+
+    def test_proxy_dns_budget_counts_new_wildcard_names_only(self, monkeypatch):
+        from jiuwenbox.supervisor import win_dns_limits
+
+        monkeypatch.setattr(win_dns_limits, "MAX_NAMES", 1)
+        record = (socket.AF_INET, socket.SOCK_STREAM, 0, "", (ipv4(192, 0, 2, 10), 0))
+        resolver = Mock(return_value=[record])
+        monkeypatch.setattr(socket, "getaddrinfo", resolver)
+        f = self._filter(NetworkRulePolicy(default="deny", allowed_domains=["*.example.test", "exact.example.test"]))
+
+        assert f.check_destination("one.example.test", 443)[0]
+        assert f.check_destination("ONE.example.test.", 443)[0]
+        assert f.check_destination("exact.example.test", 443)[0]
+        assert f.check_destination("two.example.test", 443) == (False, "distinct DNS name limit", [])
+        assert [call.args[0] for call in resolver.call_args_list] == [
+            "one.example.test", "one.example.test", "exact.example.test",
+        ]
+
+    def test_default_allow_does_not_share_a_dns_budget_for_unmatched_names(self, monkeypatch):
+        from jiuwenbox.supervisor import win_dns_limits
+
+        monkeypatch.setattr(win_dns_limits, "MAX_NAMES", 1)
+        record = (socket.AF_INET, socket.SOCK_STREAM, 0, "", (ipv4(192, 0, 2, 10), 0))
+        resolver = Mock(return_value=[record])
+        monkeypatch.setattr(socket, "getaddrinfo", resolver)
+        policy = NetworkRulePolicy(default="allow", allowed_domains=["*.allowed.test"])
+        proxy = self._filter(policy)
+        guard = DnsGuardPolicy(policy, "test")
+
+        for name in ("first.example.test", "second.example.test", "first.allowed.test"):
+            assert proxy.check_destination(name, 443)[0]
+            assert guard.allows(name)
+        assert proxy.check_destination("second.allowed.test", 443) == (False, "distinct DNS name limit", [])
+        assert not guard.allows("second.allowed.test")
+        assert resolver.call_count == 3
 
     def test_default_allow_passes_without_rules(self):
         f = self._filter(NetworkRulePolicy(default="allow"))

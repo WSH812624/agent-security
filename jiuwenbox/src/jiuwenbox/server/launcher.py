@@ -183,7 +183,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "Enable Bearer token authentication for all HTTP endpoints "
             f"(including /health and /mcp). Falls back to ${_ENV_API_TOKEN_NAME} "
-            "env; unset means authentication is disabled."
+            "env. Required on Windows."
         ),
     )
     return parser
@@ -259,6 +259,13 @@ def main(argv: list[str] | None = None) -> int:
         os.environ.pop(ENV_SAVE_LOGS_DIR, None)
 
     api_token = _resolve_api_token(args.api_token)
+    from jiuwenbox.server.auth import require_service_token
+
+    try:
+        require_service_token(api_token)
+    except ValueError as exc:
+        logger.error("jiuwenbox-server: %s", exc)
+        return 2
     if api_token:
         os.environ[_ENV_API_TOKEN_NAME] = api_token
         logger.info("[launcher] API authentication enabled")

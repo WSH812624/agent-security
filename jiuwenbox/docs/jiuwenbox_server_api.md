@@ -32,17 +32,17 @@ unix:///run/jiuwenbox/jiuwenbox.sock          # 容器内 uvicorn 绑定的路�
 
 业务接口统一使用 `/api/v1` 前缀，健康检查接口为 `/health`。
 
-### API 认证（opt-in）
+### API 认证
 
-设置环境变量 `JIUWENBOX_API_TOKEN`（或 `jiuwenbox-server --api-token`）后启用。
+Windows 启动服务必须通过环境变量 `JIUWENBOX_API_TOKEN` 或 `jiuwenbox-server --api-token` 配置令牌。其他平台配置令牌后启用认证。
 所有 HTTP 端点（含 `/health`、`/api/v1/*`、`/mcp`）均需在请求头携带：
 
 ```http
 Authorization: Bearer <token>
 ```
 
-未设置 `JIUWENBOX_API_TOKEN` 时行为与旧版一致（无认证）。错误 token 返回
-`401`，响应体 `{"error":"unauthorized"}`。
+启用认证时，缺少或提供错误令牌会返回 `401` 和 `{"error":"unauthorized"}`。
+Windows 上浏览器跨源访问需要在 `JIUWENBOX_CORS_ORIGINS` 中列出允许的 HTTP(S) Origin，以逗号分隔。
 
 服务端与 jiuwenbox CLI 共用 `JIUWENBOX_API_TOKEN`；CLI 亦支持 `--api-token`
 （优先级高于 env）。jiuwenswarm provider 当前不会自动发送该
@@ -836,6 +836,8 @@ print(resp.json())
 接口：`GET /api/v1/sandboxes/{sandbox_id}/search`
 
 用途：按 glob 模式搜索文件。
+
+Windows 由 Runner 在沙箱账号下遍历，跳过重解析点。单次搜索最多 30 秒，最多返回 10,000 条结果或 4 MiB。超过结果或模式限制时返回 `413`。
 
 查询参数：
 
