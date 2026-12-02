@@ -44,9 +44,9 @@ The kind constants live in `src/core/types.py`:
 result carries the decision back in `ScanResult.target_kind` and
 `ScanResult.flow_used` (`"default_flow"` or `"package_flow"`).
 
-Pass `user_flow=<path>` to a custom YAML to extend whichever flow the
-entrypoint selected, and `subscribers=[...]` to receive the audit event
-stream.
+Pass `subscribers=[...]` to receive the audit event stream. The Python
+entrypoints also accept `user_flow=<path>`; the REST API does not expose it —
+the flow is fixed by the service configuration.
 
 ## Architecture (DAG)
 
@@ -218,13 +218,36 @@ curl -X POST localhost:8000/package-scans \
 #   GET  /scans/{scan_id}/audit/stream
 ```
 
-The two REST endpoints take the same multipart body (`file`, optional
-`user_flow`) and both return 202. The endpoint a client posts to is the
-declaration of the target kind: `POST /scans` runs `scan_skill()`,
-`POST /package-scans` runs `scan_package()`. The response carries
-`target_kind` and `flow_used` back to the client. The service extracts the
-ZIP into a temporary directory and deletes it when the scan finishes or is
-cancelled; `DELETE /scans/{scan_id}` also cancels a running scan.
+The two REST endpoints take the same multipart body (`file`) and both return
+202 as soon as the archive is stored; the flow is fixed by the service
+configuration and cannot be selected per request. Uploads are capped at
+100 MB compressed and 100 MB extracted, matching the reader's total scan
+budget; the cap bounds disk use, though archives nested inside the upload
+still expand against the scan budget at scan time. The endpoint a client
+posts to is the declaration of the target kind: `POST /scans` runs
+`scan_skill()`, `POST /package-scans` runs `scan_package()`. The response
+carries `target_kind` and `flow_used` (the configured flow's name) back to
+the client. Extraction runs in the background, so a corrupt or unsafe
+archive is reported through `GET /scans/{scan_id}` as
+`status="failed"`, `error="invalid_archive: ..."`. Only an upload that
+cannot even be stored (empty, or over the byte budget) is rejected
+synchronously with `400` and `{"error": "invalid_archive"}`. The
+service extracts the ZIP into a temporary directory and deletes it when the
+scan finishes or is cancelled; `DELETE /scans/{scan_id}` also cancels a
+running scan. Finished results are kept for one hour by default, with at most
+128 retained; pass `scan_registry_ttl_seconds=` to `create_app()` to change
+the window (`None` disables expiry).
+
+`create_app(default_flow_path=...)` takes the directory that holds
+`default_flow.yaml` and `package_flow.yaml` (or any flow YAML inside it), so a
+single path configures both endpoints. A custom flow should keep the built-in
+stage names: the summary stage scores findings by the stage that produced
+them, so findings from a renamed stage are not counted. `stage_timeout_seconds=` (default 900)
+bounds one stage: when it expires the stage is abandoned, its findings are
+treated as empty, and a `stage_timeout` audit event is recorded — the rest of
+the scan still runs, but the result is reported as `status="failed"` with
+`error="stage_timeout: ..."` so a partial run never looks like a clean one. The Python entry points accept the same budget as
+`scan_skill(..., stage_timeout_seconds=...)`; `None` disables it.
 
 ## License
 
