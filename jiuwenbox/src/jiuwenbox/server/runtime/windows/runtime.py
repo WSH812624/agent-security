@@ -81,6 +81,7 @@ from jiuwenbox.supervisor.daemon_ipc import (  # noqa: E402
     LOG_FIELD_MESSAGE,
     LOG_FIELD_TRACEBACK,
     REQUEST_TYPE_EXEC,
+    REQUEST_TYPE_FILE_SNAPSHOT,
     REQUEST_TYPE_LIST_DIR,
     REQUEST_TYPE_READ_FILE,
     REQUEST_TYPE_SEARCH_FILES,
@@ -403,9 +404,6 @@ class WindowsRuntime(RuntimeAdapter):
             extra = os.pathsep.join(win_tool_dirs)
             env["PATH"] = f"{extra}{os.pathsep}{existing_path}" if existing_path else extra
             env.setdefault("SystemRoot", os.environ.get("SystemRoot", ""))
-        if _bash_path:
-            env.setdefault("JIUWENBOX_BASH_PATH", _bash_path)
-
         # Sandbox-writable temp under the jbx-sandbox profile.
         under_profile = (env.get("USERPROFILE") or "").strip() or os.path.join(
             os.environ.get("SystemDrive", r"C:").rstrip("\\") + "\\",
@@ -427,6 +425,11 @@ class WindowsRuntime(RuntimeAdapter):
 
         for _k, _v in inherited_environment(for_runner=True).items():
             env.setdefault(_k, _v)
+        if _bash_path:
+            for key in tuple(env):
+                if key.upper() == "JIUWENBOX_BASH_PATH":
+                    env.pop(key)
+            env["JIUWENBOX_BASH_PATH"] = _bash_path
         # Bind trusted tool directories after merging inherited variables.
         managed_dirs = {
             win_exec.MANAGED_NODE_DIR_ENV: (tool_paths.node_dir or "").strip(),
@@ -1002,6 +1005,49 @@ class WindowsRuntime(RuntimeAdapter):
         if response.get("ok"):
             return RuntimeFileOpResult(ok=True, content=content or b"")
         return self._file_op_result_from_response(response)
+
+    async def file_snapshot(
+        self,
+        sandbox_id: str,
+        payload: dict[str, Any],
+        content: bytes = b"",
+    ) -> tuple[dict[str, Any], bytes]:
+        self._ensure_platform()
+        runner = self._win_runners.get(sandbox_id)
+        if runner is None:
+            return {"ok": False, "error": "daemon_unavailable"}, b""
+
+        operation = payload.get("operation")
+        if operation not in ("read", "compare_replace"):
+            return {"ok": False, "error": "bad_request", "stderr": "Unsupported snapshot operation"}, b""
+        worker = asyncio.create_task(asyncio.to_thread(
+            self._win_roundtrip_blocking,
+            runner["control_port"],
+            REQUEST_TYPE_FILE_SNAPSHOT,
+            {**payload, "content_size": len(content)},
+            content or None,
+            operation == "read",
+            control_token=runner.get("control_token"),
+        ))
+        # Keep the in-flight request alive until it settles, even if its caller
+        # is cancelled during a conditional write.
+        settled = asyncio.gather(worker, return_exceptions=True)
+        cancelled = False
+        while not worker.done():
+            try:
+                await asyncio.shield(settled)
+            except asyncio.CancelledError:
+                cancelled = True
+        if cancelled:
+            raise asyncio.CancelledError
+        try:
+            return worker.result()
+        except (OSError, ValueError) as exc:
+            return {
+                "ok": False,
+                "error": "outcome_unknown" if operation == "compare_replace" else "transport_failure",
+                "stderr": str(exc),
+            }, b""
 
     async def list_dir(
         self,

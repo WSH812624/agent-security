@@ -698,11 +698,12 @@ without exec, so it cannot clobber another writer. It has two operations:
 | `read` | Returns existence, SHA-256, and size; the route adds `content_base64`. |
 | `compare_replace` | Requires both `options.expected_exists` and `options.expected_content_sha256`, compares under a per-path lock, then publishes through a temporary file and atomic replace. |
 
-Mismatches return `conflict`, lock waits return `lock_timeout`, and a broken
-write transfer returns `outcome_unknown`, which must not be replayed. Paths must
-be absolute and must not traverse symlinks or reparse points; the per-file limit
-is 256 MiB. The capability is currently implemented by the bubblewrap runtime;
-other runtimes return `unsupported`.
+Mismatches return `conflict`, and lock timeouts return `lock_timeout`. A read
+transport error returns `transport_failure`. A write transport error returns
+`outcome_unknown`. Do not replay the write if you receive this error. Paths
+must be absolute and must not traverse symlinks or reparse points. The per-file
+limit is 256 MiB. The bubblewrap and Windows runtimes support this capability.
+Runtimes without this capability return `unsupported`.
 
 ## Enabling jiuwenbox from jiuwenswarm config
 

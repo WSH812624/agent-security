@@ -1703,27 +1703,33 @@ def _normalize_bash_script_backslashes(command: list) -> list | None:
 
 
 # box-server 在 WindowsRuntime.create 把 policy 探测到的 bash 绝对路径 (git 的
-# usr/bin/bash.exe) 经 env 注入 runner. runner exec 时若 cmd0 是裸 "bash"/"sh"
-# (无路径分隔符), 替换成该绝对路径
+# usr/bin/bash.exe) 经 env 注入 runner，用于裸 bash/sh 和 Core 的 /bin/bash 入口。
 _BASH_PATH_ENV = "JIUWENBOX_BASH_PATH"
+_CORE_BASH_PATH = "/bin/bash"
+
+
+def _is_native_bash_file(path: str) -> bool:
+    return os.path.isfile(path) and not _is_wsl_bash(path)
 
 
 def _rewrite_bash_to_absolute(command: list) -> None:
-    """把裸 bash/sh cmd0 重写为 JIUWENBOX_BASH_PATH 指向的绝对路径 (原地改 command).
-
-    不命中 (无 env / cmd0 非裸名 / 绝对路径文件不存在) 则静默, 回退原 PATH 搜索.
-    """
+    """Resolve bare bash/sh and Core's Windows bash alias using the runner path."""
     if not command:
         return
     exe = str(command[0])
     exe_base = os.path.basename(exe).lower()
     if exe_base not in ("bash", "bash.exe", "sh", "sh.exe"):
         return
-    # 已带路径分隔符 (绝对/相对路径) 不重写, 尊重调用方显式指定.
-    if "\\" in exe or "/" in exe:
+    # /bin/bash is the fixed entry sent by Core even for a Windows backend.
+    if exe != _CORE_BASH_PATH and ("\\" in exe or "/" in exe):
         return
     bash_path = (os.environ.get(_BASH_PATH_ENV) or "").strip()
-    if not bash_path or not os.path.isfile(bash_path) or _is_wsl_bash(bash_path):
+    if exe == _CORE_BASH_PATH:
+        if not (os.path.isabs(bash_path) and _is_native_bash_file(bash_path)):
+            bash_path = shutil.which("bash") or ""
+            if not (os.path.isabs(bash_path) and _is_native_bash_file(bash_path)):
+                return
+    elif not _is_native_bash_file(bash_path):
         return
     command[0] = bash_path
     _push_log(
@@ -1810,7 +1816,7 @@ def _bash_unavailable() -> bool:
     if cached is not None:
         return cached
     env_bash = (os.environ.get(_BASH_PATH_ENV) or "").strip()
-    if env_bash and os.path.isfile(env_bash) and not _is_wsl_bash(env_bash):
+    if _is_native_bash_file(env_bash):
         _BASH_GONE_CACHE["gone"] = False
         return False
     found = shutil.which("bash") or shutil.which("sh")
@@ -1839,8 +1845,8 @@ def _fallback_bash_to_native_shell(command: list) -> None:
         return
     exe = str(command[0])
     flag = str(command[1])
-    # 已带路径分隔符 (绝对/相对路径) 说明 _rewrite 成功找到了 bash, 不退化.
-    if "\\" in exe or "/" in exe:
+    # Preserve explicit paths. The unresolved Core alias can use the same fallback as bare bash.
+    if exe != _CORE_BASH_PATH and ("\\" in exe or "/" in exe):
         return
     exe_base = os.path.basename(exe).lower()
     if exe_base not in ("bash", "bash.exe", "sh", "sh.exe"):
@@ -1858,6 +1864,15 @@ def _fallback_bash_to_native_shell(command: list) -> None:
         command[1] = "/c"
         _push_log("INFO",
                   f"bash unavailable, fallback to cmd /c: {script[:120]!r}")
+
+
+def prepare_windows_shell_command(command: list) -> list:
+    """Resolve the Windows shell and apply the native shell fallback when needed."""
+    command = _normalize_bash_script_backslashes(command) or command
+    _rewrite_bash_to_absolute(command)
+    if command[0] == _CORE_BASH_PATH or _bash_unavailable():
+        _fallback_bash_to_native_shell(command)
+    return command
 
 
 def _exec_peer_disconnected(stream) -> bool:
@@ -1895,16 +1910,7 @@ def _handle_exec_request(stream, header, restricted_token, workspace, stdin_byte
     if _c0 in ("python3", "python3.13", "python3.12", "python3.11") or _c0.startswith("python3."):
         if "\\" not in _c0 and "/" not in _c0:
             command[0] = "python"
-    # bash -lc 双引号段内反斜杠规整为正斜杠: bash 双引号内会吞掉路径反斜杠致 MODULE_NOT_FOUND.
-    # 只动双引号内, 不碰单引号/双引号外, 避免误伤 shell 元字符. 只对 ["bash"|"sh","-lc"|" -c",script,...] 生效.
-    _norm_command = _normalize_bash_script_backslashes(command)
-    if _norm_command is not None:
-        command = _norm_command
-    # 裸 bash/sh cmd0 重写为 JIUWENBOX_BASH_PATH 绝对路径, 绕开 PATH 搜索误解析到 WSL.
-    _rewrite_bash_to_absolute(command)
-    # 若 bash 确实不可用 (机器无 Git/WSL), 退化为 cmd /c 或 powershell -Command.
-    if _bash_unavailable():
-        _fallback_bash_to_native_shell(command)
+    command = prepare_windows_shell_command(command)
     # 建立 pipe 收集子进程 stdout/stderr.
     kernel32 = get_kernel32()
     sa = SecurityAttr()

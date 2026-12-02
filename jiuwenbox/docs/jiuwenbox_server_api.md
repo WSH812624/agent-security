@@ -141,11 +141,10 @@ JIUWENBOX_URL=unix:///tmp/jiuwenbox-sock/jiuwenbox.sock jiuwenbox health
 
 ### 平台差异
 
-服务端按 `sandbox_runtime`、`JIUWENBOX_RUNTIME_PROFILE` 或平台默认值选择运行时。`bubblewrap` 与 `windows` 已有实现，`conch` 为保留名称。`GET /api/v1/capabilities` 会报告实际可用的运行时。
+服务端按 `sandbox_runtime`、`JIUWENBOX_RUNTIME_PROFILE` 或平台默认值选择运行时。`bubblewrap` 与 `windows` 已有实现，均支持 `file-snapshot` 读取和原子条件替换。`conch` 为保留名称。`GET /api/v1/capabilities` 会报告实际可用的运行时。
 
 Windows 运行时当前的行为差异：
 
-- `file-snapshot` 返回 `unsupported`。
 - `landlock_supported` 为 `false`；Linux 专有的 namespace、capability、seccomp、cgroup 字段被忽略。
 - 删除在 `JIUWENBOX_SOFT_DELETE=1` 时先进回收站，失败转到同卷归档目录。
 - 网络由 WFP 与出站代理（egress proxy）共同约束，策略入口是 `windows` 配置块。
@@ -940,10 +939,11 @@ print(resp.json())
 | `lock_timeout` | 同一路径的并发替换等待超时 |
 | `bad_request` | 路径、参数或 base64 非法 |
 | `too_large` | 内容超过 256 MiB |
+| `transport_failure` | `read` 与沙箱之间的请求或响应传输失败 |
 | `outcome_unknown` | 写入传输中断，结果不确定，**不要重放** |
 | `unsupported` | 当前运行时不支持该能力 |
 
-当前该接口由 bubblewrap 运行时实现；Windows 运行时尚未覆写，会返回 `unsupported`。CLI 未封装此接口。
+该接口由 bubblewrap 和 Windows 运行时实现。CLI 未封装此接口。
 
 ## Policy 接口
 
