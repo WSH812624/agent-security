@@ -166,12 +166,12 @@ class StageRegistry:
         copy is discarded when the scan finishes.
         """
         clone = StageRegistry()
-        clone._sync = dict(self._sync)
-        clone._async = dict(self._async)
+        setattr(clone, "_sync", dict(self._sync))
+        setattr(clone, "_async", dict(self._async))
         # Carry a caller-attached client into the per-scan copy.  A config
         # load inside the scan still overrides it on the clone, and the
         # clone's client is never closed by another scan.
-        clone._shared_llm = self._shared_llm
+        setattr(clone, "_shared_llm", self._shared_llm)
         return clone
 
     def register(self, cls: type) -> None:
