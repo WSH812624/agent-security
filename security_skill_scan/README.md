@@ -109,7 +109,7 @@ Notes:
   `src/configs/summary_package.yaml`. Both declare the same two buckets
   (`validate`, `integrity`); the package one is kept separate so a
   package-specific bucket can be added without touching the skill config.
-- The `semgrep` stage accepts `backend: auto | opengrep | semgrep | ast_grep`;
+- The `semgrep` stage accepts `backend: auto | opengrep | ast_grep`;
   the resolved backend is recorded in `ScanResult.stage_backends["semgrep"]`.
 
 ## Prerequisites
@@ -246,7 +246,11 @@ them, so findings from a renamed stage are not counted. `stage_timeout_seconds=`
 bounds one stage: when it expires the stage is abandoned, its findings are
 treated as empty, and a `stage_timeout` audit event is recorded — the rest of
 the scan still runs, but the result is reported as `status="failed"` with
-`error="stage_timeout: ..."` so a partial run never looks like a clean one. The Python entry points accept the same budget as
+`error="stage_timeout: ..."` so a partial run never looks like a clean one. A
+scan is also reported as `status="failed"` when a stage raises or when the
+target, a directory, a file, or an archive member cannot be read; in that case
+`error` lists the failed stage or unreadable path. The Python entry points
+accept the same budget as
 `scan_skill(..., stage_timeout_seconds=...)`; `None` disables it.
 
 ## License

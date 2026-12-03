@@ -157,6 +157,23 @@ class StageRegistry:
         """Clear any attached LLM client (restores the no-LLM default)."""
         self._shared_llm = Ellipsis
 
+    def clone(self) -> StageRegistry:
+        """Return a copy that shares stage classes but has its own LLM slot.
+
+        A long-lived registry (for example the one stored on the REST app)
+        can be shared by concurrent scans: each scan attaches its own LLM
+        client without overwriting another scan's client, and a per-scan
+        copy is discarded when the scan finishes.
+        """
+        clone = StageRegistry()
+        clone._sync = dict(self._sync)
+        clone._async = dict(self._async)
+        # Carry a caller-attached client into the per-scan copy.  A config
+        # load inside the scan still overrides it on the clone, and the
+        # clone's client is never closed by another scan.
+        clone._shared_llm = self._shared_llm
+        return clone
+
     def register(self, cls: type) -> None:
         """Register a stage class.
 

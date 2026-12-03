@@ -70,5 +70,6 @@ def dedup_findings(findings: list[Finding]) -> list[Finding]:
                 verdict=survivor.verdict,
                 risk_point=survivor.risk_point,
                 stage=survivor.stage,
+                category=survivor.category or f.category,
             )
     return out

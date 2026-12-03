@@ -161,12 +161,15 @@ def _format_text(result: ScanResult) -> str:
     by_severity = Counter(f.severity for f in result.risks)
     lines = [
         f"skill_dir        : {result.skill_dir}",
+        f"status           : {result.status}",
         f"dir_hash         : {result.dir_hash}",
         f"target kind      : {result.target_kind}",
         f"overall_risk     : {result.overall_risk_level}",
         f"confidence       : {result.overall_confidence:.4f}",
         f"findings (total) : {len(result.risks)}",
     ]
+    if result.error:
+        lines.append(f"error            : {result.error}")
     for sev in _SEVERITY_ORDER:
         count = by_severity.get(sev)
         if count:
