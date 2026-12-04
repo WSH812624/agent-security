@@ -1,8 +1,6 @@
 # gitleaks 误报指纹豁免清单（fingerprint = commit:file:rule:line，历史提交 SHA 恒定不变）
+# 注：tests/ 目录已由 .gitleaks.toml 统一放行，此处仅保留非测试目录的误报指纹
 
-# 测试夹具假密钥（sk-live-1234567890 为顺序数字，非真实凭证）
-b59584d7143f64857d0c5cae0a4240f2ca272ac7:agent-ssas/tests/agent_ssas/core/detection_modules/test_agent_moss.py:generic-api-key:186
-b59584d7143f64857d0c5cae0a4240f2ca272ac7:agent-ssas/tests/agent_ssas/core/detection_modules/test_agent_moss.py:generic-api-key:235
 # jiuwenbox Windows 防火墙（WFP）GUID 常量：为 Windows SDK 文档化的系统标识符，非凭证
 b5ed7c00ac4e5989292824650ef3ec6c63884b30:jiuwenbox/src/jiuwenbox/supervisor/win_constants.py:generic-api-key:324
 b5ed7c00ac4e5989292824650ef3ec6c63884b30:jiuwenbox/src/jiuwenbox/supervisor/win_constants.py:generic-api-key:325
@@ -13,7 +11,4 @@ b5ed7c00ac4e5989292824650ef3ec6c63884b30:jiuwenbox/src/jiuwenbox/supervisor/win_
 b5ed7c00ac4e5989292824650ef3ec6c63884b30:jiuwenbox/src/jiuwenbox/supervisor/win_constants.py:generic-api-key:401
 b5ed7c00ac4e5989292824650ef3ec6c63884b30:jiuwenbox/src/jiuwenbox/supervisor/win_constants.py:generic-api-key:404
 b5ed7c00ac4e5989292824650ef3ec6c63884b30:jiuwenbox/src/jiuwenbox/supervisor/win_constants.py:generic-api-key:405
-# credential_router E2E 测试仅引用环境变量名常量（真实 key 由 os.Getenv 注入，非硬编码）
-bffce0dd6eb0ad0593413d41382461a3b0ec4046:credential_router/tests/real_creds_test.go:generic-api-key:28
-# credential_router 测试夹具假密钥（plain-api-key-12345 为顺序数字，非真实凭证）
-bffce0dd6eb0ad0593413d41382461a3b0ec4046:credential_router/tests/unit/credmgr/vault/store_vault_test.go:generic-api-key:91
+
