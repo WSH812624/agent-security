@@ -244,3 +244,169 @@ def test_rule_actions_accept_all_permission_levels(action: str) -> None:
 
     assert result is not None
     assert result.permission is PermissionLevel(action)
+
+
+# --- M1: severity → action table lock -------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("severity", "mode", "expected"),
+    [
+        ("LOW", "normal", PermissionLevel.ALLOW),
+        ("LOW", "strict", PermissionLevel.ALLOW),
+        ("MEDIUM", "normal", PermissionLevel.ALLOW),
+        ("MEDIUM", "strict", PermissionLevel.ASK),
+        ("HIGH", "normal", PermissionLevel.ASK),
+        ("HIGH", "strict", PermissionLevel.ASK),
+        ("CRITICAL", "normal", PermissionLevel.ASK),
+        ("CRITICAL", "strict", PermissionLevel.DENY),
+    ],
+)
+def test_severity_table_full_snapshot(severity, mode, expected) -> None:
+    component = TieredPolicyComponent()
+    component.configure({
+        "permission_mode": mode,
+        "package_builtin_rules": False,
+        "rules": [{"id": "sev", "tools": ["bash"], "pattern": "re:danger", "severity": severity}],
+    })
+
+    result = asyncio.run(component.evaluate("bash", {"command": "danger"}, route=_BASH_ROUTE))
+
+    assert result is not None
+    assert result.permission is expected
+
+
+def test_explicit_action_overrides_severity() -> None:
+    component = TieredPolicyComponent()
+    component.configure({
+        "package_builtin_rules": False,
+        "rules": [{
+            "id": "both", "tools": ["bash"], "pattern": "re:danger",
+            "severity": "CRITICAL", "action": "ask",
+        }],
+    })
+
+    result = asyncio.run(component.evaluate("bash", {"command": "danger"}, route=_BASH_ROUTE))
+
+    assert result is not None
+    assert result.permission is PermissionLevel.ASK
+
+
+@pytest.mark.parametrize("severity", ["UNKNOWN", "info", "blocker"])
+def test_unknown_severity_maps_to_ask(severity) -> None:
+    component = TieredPolicyComponent()
+    component.configure({
+        "package_builtin_rules": False,
+        "rules": [{"id": "sev", "tools": ["bash"], "pattern": "re:danger", "severity": severity}],
+    })
+
+    result = asyncio.run(component.evaluate("bash", {"command": "danger"}, route=_BASH_ROUTE))
+
+    assert result is not None
+    assert result.permission is PermissionLevel.ASK
+
+
+def test_rule_without_action_and_severity_does_not_participate() -> None:
+    """M1 裁决口径：无 action 且无 severity 的规则不参与判定（develop 对齐）。"""
+    component = TieredPolicyComponent()
+    component.configure({
+        "tools": {"bash": "allow"},
+        "package_builtin_rules": False,
+        "rules": [{"id": "silent", "tools": ["bash"], "pattern": "re:danger"}],
+    })
+
+    result = asyncio.run(component.evaluate("bash", {"command": "danger"}, route=_BASH_ROUTE))
+
+    assert result is not None
+    assert result.permission is PermissionLevel.ALLOW
+    assert "silent" not in (result.matched_rule or "")
+
+
+def test_rule_without_action_but_with_severity_still_participates() -> None:
+    component = TieredPolicyComponent()
+    component.configure({
+        "tools": {"bash": "allow"},
+        "package_builtin_rules": False,
+        "rules": [{"id": "sev", "tools": ["bash"], "pattern": "re:danger", "severity": "HIGH"}],
+    })
+
+    result = asyncio.run(component.evaluate("bash", {"command": "danger"}, route=_BASH_ROUTE))
+
+    assert result is not None
+    assert result.permission is PermissionLevel.ASK
+
+
+@pytest.mark.parametrize("mode", ["weird", "", None])
+def test_invalid_permission_mode_falls_back_to_normal(mode) -> None:
+    component = TieredPolicyComponent()
+    config = {
+        "package_builtin_rules": False,
+        "rules": [{"id": "sev", "tools": ["bash"], "pattern": "re:danger", "severity": "MEDIUM"}],
+    }
+    if mode is not None:
+        config["permission_mode"] = mode
+    component.configure(config)
+
+    result = asyncio.run(component.evaluate("bash", {"command": "danger"}, route=_BASH_ROUTE))
+
+    assert result is not None
+    assert result.permission is PermissionLevel.ALLOW
+
+
+# --- d1: categories.shell injection ----------------------------------------------------
+
+
+def test_injected_shell_category_expands_shorthand_and_routing() -> None:
+    from agent_shield.tool_permission.routing import is_shell_tool
+
+    config = {
+        "categories": {"shell": ["bash", "custom_shell"]},
+        "tools": {"custom_shell": "allow"},
+        "package_builtin_rules": False,
+        "rules": [{"id": "guard", "tools": ["shell"], "pattern": "re:danger", "action": "deny"}],
+    }
+    component = TieredPolicyComponent()
+    component.configure(config)
+
+    for tool in ("bash", "custom_shell"):
+        result = asyncio.run(component.evaluate(tool, {"command": "danger"}, route=_BASH_ROUTE))
+        assert result is not None, tool
+        assert result.permission is PermissionLevel.DENY, tool
+        assert "guard" in result.matched_rule, tool
+    # Non-injected tools do not become shell tools.
+    assert is_shell_tool("other_tool", config["categories"]["shell"]) is False
+    assert is_shell_tool("custom_shell", config["categories"]["shell"]) is True
+    assert is_shell_tool("bash") is True
+
+
+def test_missing_category_falls_back_to_hardcoded_set() -> None:
+    from agent_shield.tool_permission.routing import is_shell_tool
+
+    component = TieredPolicyComponent()
+    component.configure({
+        "package_builtin_rules": False,
+        "rules": [{"id": "guard", "tools": ["shell"], "pattern": "re:danger", "action": "deny"}],
+    })
+
+    result = asyncio.run(component.evaluate("bash", {"command": "danger"}, route=_BASH_ROUTE))
+
+    assert result is not None
+    assert result.permission is PermissionLevel.DENY
+    # The injected-vs-default distinction on the routing seam.
+    assert is_shell_tool("bash") is True
+    assert is_shell_tool("totally_new_shell") is False
+
+
+def test_injected_category_extends_package_builtin_rules() -> None:
+    engine = PermissionEngine({
+        "categories": {"shell": ["bash", "custom_shell"]},
+        "tools": {"bash": "allow", "custom_shell": "allow"},
+        "shell_allowlist": None,
+    })
+
+    result = asyncio.run(
+        engine.check_permission("custom_shell", {"command": "shutdown now"})
+    )
+
+    assert result.permission is PermissionLevel.DENY
+    assert "shell_system_shutdown_or_reboot" in (result.matched_rule or "")

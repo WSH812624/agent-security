@@ -315,13 +315,45 @@ def test_builtin_sensitive_paths_keep_the_original_floor() -> None:
             builtin={"sensitive_paths": list(_BUILTIN_SENSITIVE_PATHS)},
         ))
         plain = PermissionEngine(open_config)
-        assert _check(plain, "read_file", {"path": str(ssh_key)}).permission is not PermissionLevel.DENY
+        # d2/Q1: with the switch explicitly on, the embedded package floors are
+        # merged inside configure — no host-seeded section is required.
+        assert _check(plain, "read_file", {"path": str(ssh_key)}).permission is PermissionLevel.DENY
+        assert _check(plain, "read_file", {"path": str(notes)}).permission is not PermissionLevel.DENY
         for engine in (closed, widened):
             for path in (ssh_key, env_file, pem):
                 result = _check(engine, "read_file", {"path": str(path)})
                 assert result.permission is PermissionLevel.DENY, path
             assert _check(engine, "read_file", {"path": str(notes)}).permission is not PermissionLevel.DENY
         skipped = _check(disabled, "read_file", {"path": str(ssh_key)})
+        assert skipped.permission is not PermissionLevel.DENY
+
+
+def test_package_floors_merge_without_host_seeding() -> None:
+    """Q1/d2: an explicit switch merges the embedded floors inside configure."""
+    with tempfile.TemporaryDirectory() as workspace:
+        root = Path(workspace)
+        guard = {
+            "enabled": True,
+            "defaults": {"read": "allow", "write": "allow", "exec": "allow"},
+        }
+        enabled = PermissionEngine(_base(
+            package_builtin_rules=True,
+            file_guard=guard,
+            runtime={"workspace_root": workspace},
+        ))
+        result = _check(enabled, "read_file", {"path": str(root / "notes.txt")})
+        assert result.permission is not PermissionLevel.DENY
+        # home_ssh floor from the embedded package data, no host-seeded section.
+        denied = _check(enabled, "read_file", {"path": str(Path.home() / ".ssh" / "id_rsa")})
+        assert denied.permission is PermissionLevel.DENY
+        assert denied.matched_rule is not None
+        assert denied.matched_rule.startswith("file_guard")
+
+        absent = PermissionEngine(_base(
+            file_guard=guard,
+            runtime={"workspace_root": workspace},
+        ))
+        skipped = _check(absent, "read_file", {"path": str(Path.home() / ".ssh" / "id_rsa")})
         assert skipped.permission is not PermissionLevel.DENY
 
 

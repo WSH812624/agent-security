@@ -164,6 +164,25 @@ class PermissionManager:
             tool_name, tool_args
         )
 
+    async def evaluate_tiered_policy_directly(
+        self,
+        tool_name: str,
+        tool_args: Mapping[str, Any],
+        key: str | None = None,
+        *,
+        config: Mapping[str, Any] | None = None,
+    ) -> tuple[PermissionLevel | None, str | None]:
+        """Return the raw tiered-layer ``(permission, matched_rule)`` under ``key`` or a one-off ``config``.
+
+        Tiered-component-only raw query (develop ``evaluate_tiered_policy``
+        semantics): no meta-tool expansion, no structure floor, no ``enabled``
+        short-circuit; no hit yields ``(None, None)``.
+        """
+
+        return await self._engine_for(key, config).evaluate_tiered_policy_directly(
+            tool_name, tool_args
+        )
+
     def get_config(self, key: str | None = None) -> Mapping[str, Any]:
         """Return the configuration registered under ``key`` as a read-only view."""
 

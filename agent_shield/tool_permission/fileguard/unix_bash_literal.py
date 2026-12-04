@@ -1,6 +1,11 @@
-"""Literal bash recognition used only by the listed-command path extractor.
+"""Literal bash recognition (M3).
 
-On Windows this returns no paths.
+``parse_literal_shell`` feeds the fileguard listed-command path extractor.
+``literal_shell_enabled`` / ``match_literal_pattern`` /
+``pattern_binds_command`` are the tiered fast-path evidence helpers migrated
+from the develop engine's ``literal_shell.py``; they are only meaningful after
+the complete invocation was verified literal. On Windows everything returns no
+evidence.
 """
 
 from __future__ import annotations
@@ -8,7 +13,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any
@@ -20,6 +25,28 @@ _INTERPRETERS = frozenset({
     "perl", "ruby", "pwsh", "powershell",
 })
 _INDIRECT_COMMANDS = frozenset({"eval", "exec", "source", ".", "env", "command", "builtin"})
+
+# Windows hosts never receive POSIX literal evidence. A module constant keeps
+# that decision testable without repatching ``os.name`` globally (pathlib
+# breaks when the process platform flips at runtime).
+_ON_NT = os.name == "nt"
+
+
+def literal_shell_enabled(
+    permission_config: Mapping[str, Any] | None, tool_name: str, tool_args: Mapping[str, Any],
+) -> bool:
+    """Use POSIX literal evidence only when enabled and the call can run as POSIX.
+
+    Gates (develop parity): ``skill_authorization.enabled is True`` in the
+    effective config, ``shell_type`` in ``{auto, bash, sh}`` and the tool is
+    not a PowerShell entry. The key name is owned by the host compose (Q4);
+    the shield only reads the gate.
+    """
+    feature = (permission_config or {}).get("skill_authorization")
+    if not isinstance(feature, Mapping) or feature.get("enabled") is not True:
+        return False
+    shell_type = str(tool_args.get("shell_type") or "auto").lower()
+    return shell_type in {"auto", "bash", "sh"} and tool_name not in {"powershell", "core.powershell"}
 
 
 @dataclass(frozen=True)
@@ -56,7 +83,7 @@ def _heredoc_commands(
 def parse_literal_shell(command: str) -> LiteralShell | None:
     """Return complete, literal commands, or no evidence."""
 
-    if os.name == "nt":
+    if _ON_NT:
         return None
     parser = _get_tree_sitter_bash_parser()
     if parser is None:
@@ -158,4 +185,46 @@ def parse_literal_shell(command: str) -> LiteralShell | None:
     return LiteralShell(tuple(commands)) if commands else None
 
 
-__all__ = ["is_script_interpreter", "parse_literal_shell"]
+def match_literal_pattern(value: str, pattern: str) -> bool:
+    """Wildcard matching only after the complete invocation was verified literal.
+
+    ``" *"`` at the end makes the arguments optional; a leading ``*`` becomes
+    ``.*`` and ``?`` a single character, always fullmatch-anchored.
+    """
+    optional_arguments = pattern.endswith(" *")
+    prefix = pattern[:-2] if optional_arguments else pattern
+    escaped = re.escape(prefix).replace(r"\*", ".*").replace(r"\?", ".")
+    if optional_arguments:
+        escaped += "(?: .*)?"
+    return re.fullmatch(escaped, value, flags=re.DOTALL) is not None
+
+
+def pattern_binds_command(pattern: str, call: LiteralCommand) -> bool:
+    """A new automatic allowance must identify the executable, not argument text.
+
+    Non-``re:`` patterns must start with the exact ``argv[0]`` (no wildcards in
+    the head word); ``re:`` patterns must be anchored at ``argv[0]`` with a
+    word boundary and match beyond it.
+    """
+    pattern = pattern.strip()
+    if pattern.lower().startswith("re:"):
+        expression = pattern[3:].strip()
+        prefix = "^" + re.escape(call.argv[0])
+        if not any(expression.startswith(prefix + boundary) for boundary in (r"\s", r"\b", " ")):
+            return False
+        try:
+            match = re.search(expression, call.text)
+        except re.error:
+            return False
+        return match is not None and match.start() == 0 and match.end() > len(call.argv[0])
+    head = pattern.split(maxsplit=1)[0] if pattern else ""
+    return head == call.argv[0] and not any(c in head for c in "*?[")
+
+
+__all__ = [
+    "is_script_interpreter",
+    "literal_shell_enabled",
+    "match_literal_pattern",
+    "parse_literal_shell",
+    "pattern_binds_command",
+]

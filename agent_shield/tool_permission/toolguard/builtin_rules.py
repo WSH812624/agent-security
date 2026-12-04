@@ -109,11 +109,14 @@ _RULES: tuple[dict[str, Any], ...] = (
         "description": "反向 shell、绑定 shell 或可疑网络执行通道",
         "tools": SHELL_TOOLS,
         "match_type": "command",
+        # Aligned with the develop package YAML (d2 coverage diff): the
+        # python -[ce] branch also matches quoted payloads.
         "pattern": (
             r"""re:(?i)(/dev/(tcp|udp)/|(^|[\s;&|()])(nc|ncat)\b[^;&|]*\s(-e|--exec)\s"""
             r"""|\bsocat\b[^;&|]*(EXEC:|SYSTEM:|PTY)|\bbash\s+-i\b[^;&|]*/dev/tcp/"""
-            r"""|\bpython3?\s+-[ce]\b[^;&|]*(socket|pty\.spawn|subprocess)|\bperl\s+-[ce]\b[^;&"""
-            r"""|]*Socket)"""
+            r"""|\bpython3?\s+-[ce](?:\s+|(?=\$?["']))(?:\$?"[^"\r\n]*(?:\bsocket\b"""
+            r"""|pty\.spawn)|\$?'[^'\r\n]*(?:\bsocket\b|pty\.spawn)|[^"';&|\r\n]*"""
+            r"""(?:\bsocket\b|pty\.spawn))|\bperl\s+-[ce]\b[^;&|]*Socket)"""
         ),
         "severity": "CRITICAL",
         "action": "deny",
