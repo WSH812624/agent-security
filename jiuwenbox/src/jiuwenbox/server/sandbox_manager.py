@@ -1853,8 +1853,8 @@ class SandboxManager:
             sandbox_id,
             require_ready=True,
             action_desc="search files in",
-        ) as (_, runtime, runtime_name):
-            if runtime_name == "windows":
+        ) as (_, runtime, _):
+            if runtime.runtime_name == "windows":
                 await self._enforce_path_policy(sandbox_id, sandbox_path, op="read")
                 try:
                     items = await runtime.search_files(
