@@ -198,10 +198,90 @@ def test_idna_ipv6_default_ports_and_legacy_path_prefix():
     ],
 )
 @pytest.mark.parametrize("default", ("allow", "ask", "deny"))
-def test_unsafe_or_ambiguous_url_uses_defaults(url, default):
+def test_unsafe_or_ambiguous_url_fails_closed_to_ask(url, default):
+    # Unparseable URLs cannot be matched against rules reliably, so they fail
+    # closed to ASK instead of trusting defaults (which default to ALLOW).
     result = evaluate(checker(default=default), url)
-    assert result.permission is L(default)
-    assert result.matched_rule == "net_guard:defaults"
+    assert result.permission is L.ASK
+    assert result.matched_rule == "net_guard:url_unparseable"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://example.com/./secret",
+        "https://example.com/x/../secret",
+        "https://example.com/a/b/../../secret",
+        "https://example.com/%73ecret",
+        "https://example.com:443/secret",
+    ],
+)
+def test_equivalent_spellings_hit_the_deny_rule(url):
+    # Dot segments, decoded unreserved escapes and default ports name the
+    # same resource; a deny rule must match every spelling.
+    assert evaluate(checker({"https://example.com/secret": "deny"}), url).permission is L.DENY
+
+
+def test_repeated_slashes_fold_for_deny_rules_on_both_sides():
+    # Deny matching folds // on both sides so /admin//secret cannot slip past
+    # a rule written /admin/secret (or the reverse spelling).
+    component = checker({"https://example.com/admin/secret": "deny"})
+    assert evaluate(component, "https://example.com/admin//secret").permission is L.DENY
+    folded = checker({"https://example.com/admin//secret": "deny"})
+    assert evaluate(folded, "https://example.com/admin/secret").permission is L.DENY
+    assert evaluate(folded, "https://example.com/admin//secret").permission is L.DENY
+
+
+@pytest.mark.parametrize(
+    "rule, url",
+    [
+        ("https://example.com/./secret", "https://example.com/secret"),
+        ("https://example.com/%73ecret", "https://example.com/secret"),
+        ("https://example.com/admin//secret", "https://example.com/admin/secret"),
+        ("https://example.com/admin/", "https://example.com/admin/."),
+        ("https://example.com/admin/", "https://example.com/admin/x/.."),
+        ("https://example.com/./sec*", "https://example.com/secret"),
+        ("HTTPS://EXAMPLE.COM:443/secret", "https://example.com/secret"),
+    ],
+)
+def test_rule_side_normalization_matches_the_request_side(rule, url):
+    assert evaluate(checker({rule: "deny"}), url).permission is L.DENY
+
+
+def test_query_unreserved_escapes_match_the_literal_rule():
+    component = checker({"https://example.com/data?op=delete": "deny"})
+    assert evaluate(component, "https://example.com/data?op=%64elete").permission is L.DENY
+    assert evaluate(component, "https://example.com/data?op=delete").permission is L.DENY
+
+
+def test_repeated_slashes_are_not_folded_for_allow_rules():
+    # Folding // would widen an allow match, so /admin//secret must not be
+    # granted by an allow rule written /admin/secret; it falls to defaults.
+    component = checker({"https://example.com/admin/secret": "allow"}, default="deny")
+    assert evaluate(component, "https://example.com/admin//secret").permission is L.DENY
+    assert evaluate(component, "https://example.com/admin/secret").permission is L.ALLOW
+
+
+def test_deny_globs_still_hit_raw_repeated_slash_paths():
+    # Folding is not monotonic for globs: raw /a//b matches /a/*/b but the
+    # folded /a/b does not, so deny globs also try the raw spelling and a
+    # ``//`` request can never slip past a glob deny rule.
+    component = checker({"https://example.com/a/*/b": "deny"}, default="allow")
+    assert evaluate(component, "https://example.com/a//b").permission is L.DENY
+    assert evaluate(component, "https://example.com/a/x/b").permission is L.DENY
+    assert evaluate(component, "https://example.com/a/b").permission is L.ALLOW
+
+
+@pytest.mark.parametrize(
+    "url", ["https://example.com/%2Fsecret", "https://example.com/x%2F..%2Fsecret", "https://example.com/%252e"]
+)
+def test_encoded_separators_do_not_match_dot_or_slash_rules(url):
+    # Encoded separators and %25 stay rejected; they now fail closed to ASK
+    # instead of matching or missing a rule.
+    component = checker({"https://example.com/secret*": "deny"})
+    result = evaluate(component, url)
+    assert result.permission is L.ASK
+    assert result.matched_rule == "net_guard:url_unparseable"
 
 
 @pytest.mark.parametrize(

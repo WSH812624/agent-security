@@ -236,8 +236,7 @@ def test_netguard_abstains_on_non_network_tools(tool, monkeypatch):
 @pytest.mark.parametrize("tool", (*FETCH_TOOLS, "network_connect"))
 @pytest.mark.parametrize("action", ("allow", "ask", "deny"))
 @pytest.mark.parametrize(
-    "args",
-    ({}, {"url": None}, {"url": ""}, {"url": " \t"}, {"url": 123}, {"url": "https://[" + ipv6("", "", "1")}),
+    "args", ({}, {"url": None}, {"url": ""}, {"url": " \t"}, {"url": 123}),
 )
 def test_absent_or_invalid_url_uses_defaults_in_both_entrypoints(tool, action, args):
     cfg = config()
@@ -251,6 +250,21 @@ def test_absent_or_invalid_url_uses_defaults_in_both_entrypoints(tool, action, a
     )
     assert (result.permission, result.matched_rule) == (L(action), expected_rule)
     assert query(engine, tool, args) == (result.permission, result.matched_rule)
+
+
+@pytest.mark.parametrize("tool", (*FETCH_TOOLS, "network_connect"))
+@pytest.mark.parametrize("action", ("allow", "ask", "deny"))
+def test_unparseable_url_fails_closed_to_ask_in_both_entrypoints(tool, action):
+    # A URL string that cannot be parsed never rides the (often ALLOW)
+    # defaults; it fails closed to ASK regardless of configuration.
+    cfg = config()
+    cfg["net_guard"]["defaults"] = action
+    engine = PermissionEngine(cfg)
+    result = check(engine, tool, {"url": "https://[" + ipv6("", "", "1")})
+    assert (result.permission, result.matched_rule) == (L.ASK, "net_guard:url_unparseable")
+    assert query(engine, tool, {"url": "https://[" + ipv6("", "", "1")}) == (
+        L.ASK, "net_guard:url_unparseable",
+    )
 
 
 def test_connection_url_alias_does_not_replace_missing_url():

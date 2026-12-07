@@ -81,15 +81,13 @@ def _hit_path(url: str, query: str | None) -> str:
             return url
     elif "?" not in url:
         return url
-    if "://" in url:
-        try:
-            path_start = url.index("/", url.index("://") + 3)
-        except ValueError:
-            return url
-        qpos = url.find("?", path_start)
-        if qpos != -1:
-            return url[:qpos] + "?<redacted>"
-    return url
+    # Splitting on the first ``?`` keeps working when no scheme/path boundary
+    # exists (``https://host?token=..`` or scheme-less input), where skipping
+    # the redaction would leak the secret query verbatim into audit results.
+    head, sep, _rest = url.partition("?")
+    if not sep:
+        return url
+    return head + "?<redacted>"
 
 
 class NetGuardComponent:
@@ -222,13 +220,17 @@ class NetGuardComponent:
         try:
             target = parse_url(url)
         except ValueError:
+            # An unparseable URL cannot be matched against rules reliably, so
+            # it fails closed to ASK instead of trusting the (often ALLOW)
+            # defaults. The engine's strictest-wins aggregation keeps DENY
+            # baselines from being downgraded by this ASK.
             return PermissionResult(
-                state.default,
-                "net_guard:defaults",
-                "Network URL invalid; using defaults",
+                PermissionLevel.ASK,
+                "net_guard:url_unparseable",
+                "Unparseable URL fails closed to ask",
                 path_hits=[PathHit(path=_hit_path(url, None), action="fetch",
-                                   level=state.default,
-                                   rule="net_guard:defaults", source="net_guard")],
+                                   level=PermissionLevel.ASK,
+                                   rule="net_guard:url_unparseable", source="net_guard")],
             )
         permission, matched = _check_rules(target, state)
         if tool_name == "network_connect":

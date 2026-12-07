@@ -30,9 +30,11 @@ from .test_net_guard import checker, evaluate
     ],
 )
 def test_ambiguous_host_cannot_authorize_a_different_client_target(host):
+    # Ambiguous hosts fail closed to ASK: they cannot authorize any target,
+    # and a rule spelled with the ambiguous host is still rejected outright.
     result = evaluate(checker(default="deny"), "https://" + host + "/")
-    assert result.permission is L.DENY
-    assert result.matched_rule == "net_guard:defaults"
+    assert result.permission is L.ASK
+    assert result.matched_rule == "net_guard:url_unparseable"
     with pytest.raises(ValueError):
         checker({host: "allow"})
 
@@ -53,11 +55,40 @@ def test_stable_idna_and_explicit_ascii_punycode_remain_supported():
 
 
 @pytest.mark.parametrize(
+    "path, normalized",
+    [
+        ("/safe/../private", "/private"),
+        ("/safe/%2e%2E/private", "/private"),
+    ],
+)
+def test_dot_segments_normalize_on_both_rule_and_request_sides(path, normalized):
+    # A /safe prefix ALLOW must not authorize a client's rewritten /private
+    # path: dot segments resolve per RFC 3986 5.2.4 on both sides, so a `..`
+    # escape out of /safe names /private and falls through to defaults.
+    result = evaluate(
+        checker({"https://example.com/safe": "allow"}, default="deny"),
+        "https://example.com" + path,
+    )
+    assert result.permission is L.DENY
+    assert result.matched_rule == "net_guard:defaults"
+    # A rule spelled with dot segments resolves to the same resource.
+    rule_component = checker({"https://example.com" + path: "allow"})
+    assert evaluate(rule_component, "https://example.com" + normalized).permission is L.ALLOW
+    assert evaluate(rule_component, "https://example.com" + path).permission is L.ALLOW
+
+
+def test_intra_prefix_dot_segment_names_a_resource_under_the_allowed_prefix():
+    # /safe/./private resolves to /safe/private, which the /safe prefix rule
+    # already covers; symmetric normalization keeps that identity.
+    component = checker({"https://example.com/safe": "allow"}, default="deny")
+    assert evaluate(component, "https://example.com/safe/./private").permission is L.ALLOW
+    assert evaluate(component, "https://example.com/safe/%2e/private").permission is L.ALLOW
+    assert evaluate(component, "https://example.com/safe/private").permission is L.ALLOW
+
+
+@pytest.mark.parametrize(
     "path",
     [
-        "/safe/../private",
-        "/safe/./private",
-        "/safe/%2e%2E/private",
         "/safe/%252e%252e/private",
         "/safe%2f../private",
         "/safe%5c../private",
@@ -67,16 +98,17 @@ def test_stable_idna_and_explicit_ascii_punycode_remain_supported():
         "/safe/%",
     ],
 )
-def test_client_dependent_path_interpretation_uses_defaults(path):
-    # A /safe prefix ALLOW must not authorize a client's rewritten /private path.
+@pytest.mark.parametrize("default", ("allow", "ask", "deny"))
+def test_client_dependent_path_interpretation_fails_closed_to_ask(path, default):
+    # Encoded separators, control characters and invalid escapes keep their
+    # rejection; an unparseable path now fails closed to ASK instead of
+    # trusting defaults.
     result = evaluate(
-        checker({"https://example.com/safe": "allow"}, default="deny"),
+        checker({"https://example.com/safe": "allow"}, default=default),
         "https://example.com" + path,
     )
-    assert result.permission is L.DENY
-    assert result.matched_rule == "net_guard:defaults"
-    with pytest.raises(ValueError):
-        checker({"https://example.com" + path: "allow"})
+    assert result.permission is L.ASK
+    assert result.matched_rule == "net_guard:url_unparseable"
 
 
 def test_path_percent_encoding_case_and_unicode_have_one_rule_identity():
@@ -199,10 +231,12 @@ def test_glob_and_query_constraints_do_not_hide_independent_deny():
         "https://[" + ipv6("", "", "1") + "]evil.com:443/",
         "https://example.com/\ud800"]
 )
-def test_invalid_authority_or_unicode_path_uses_defaults(url):
+def test_invalid_authority_or_unicode_path_fails_closed_to_ask(url):
+    # The default stays ASK here, but the decision is now fail-closed:
+    # unparseable URLs never ride defaults regardless of configuration.
     result = evaluate(checker(default="ask"), url)
     assert result.permission is L.ASK
-    assert result.matched_rule == "net_guard:defaults"
+    assert result.matched_rule == "net_guard:url_unparseable"
 
 
 @pytest.mark.parametrize(
@@ -242,6 +276,18 @@ def test_single_character_host_glob_in_full_url_keeps_query_structural():
     # Without the separating slash the host wildcard and query have no unique grammar.
     with pytest.raises(ValueError):
         checker({"https://api?.example.com": "allow"})
+
+
+def test_path_hits_redact_secret_queries_without_a_path_boundary():
+    # ``?token=..`` with no ``/`` after the authority (and scheme-less input)
+    # used to skip redaction entirely and leak the secret query verbatim
+    # into PermissionResult.path_hits.
+    result = evaluate(checker({"https://example.com": "allow"}), "https://example.com?token=SECRET")
+    assert "SECRET" not in repr(result)
+    assert result.path_hits[0].path == "https://example.com?<redacted>"
+    unparseable = evaluate(checker(), "example.com/p?token=SECRET")
+    assert "SECRET" not in repr(unparseable)
+    assert unparseable.path_hits[0].path == "example.com/p?<redacted>"
 
 
 def test_indexed_host_rules_agree_with_exhaustive_glob_matching():
