@@ -203,3 +203,100 @@ def test_dev_null_redirect_write_is_allowed_by_builtin_path() -> None:
             "bash", {"command": f"echo hi > {outside}", "shell_type": "bash"},
         ))
         assert asked.permission is PermissionLevel.ASK
+
+
+def test_unscoped_deny_is_not_reversed_in_composed_mode() -> None:
+    """A ``paths`` entry without ``layer`` keeps DENY in composed mode.
+
+    Regression: the unscoped branch only collected ALLOW rules, so an explicit
+    deny was dropped and the composed verdict fell through to the builtin
+    /dev/null allow -- i.e. composed mode was more permissive than plain mode.
+    """
+    target = Path("/tmp/unscoped-deny-probe").resolve()
+    base = {
+        "file_guard": {
+            "enabled": True,
+            "defaults": {"read": "allow", "write": "allow", "exec": "allow"},
+            "paths": [{"path": str(target), "read": "deny", "write": "deny", "exec": "deny"}],
+        },
+    }
+    plain = build_file_guard_checker(base)
+    assert plain is not None
+    plain_result = plain.evaluate_accesses([(target, "write")])
+    assert plain_result is not None
+    assert plain_result.permission is PermissionLevel.DENY
+
+    composed = build_file_guard_checker(
+        dict(base, composition={"source_order": ["user", "cloud", "builtin"]}),
+    )
+    assert composed is not None
+    composed_result = composed.evaluate_accesses([(target, "write")])
+    assert composed_result is not None
+    assert composed_result.permission is PermissionLevel.DENY
+
+
+def test_unscoped_ask_is_not_reversed_in_composed_mode() -> None:
+    """A ``paths`` entry without ``layer`` keeps ASK instead of becoming ALLOW."""
+    # Ordinary path, not /dev/null: the discard sink now has its own builtin
+    # layer rule, so it would answer before the unscoped pseudo-layer.
+    target = Path("/tmp/unscoped-ask-probe").resolve()
+    base = {
+        "file_guard": {
+            "enabled": True,
+            "defaults": {"read": "allow", "write": "allow", "exec": "allow"},
+            "paths": [{"path": str(target), "read": "ask", "write": "ask", "exec": "ask"}],
+        },
+    }
+    plain = build_file_guard_checker(base)
+    assert plain is not None
+    plain_result = plain.evaluate_accesses([(target, "write")])
+    assert plain_result is not None
+    assert plain_result.permission is PermissionLevel.ASK
+
+    composed = build_file_guard_checker(
+        dict(base, composition={"source_order": ["user", "cloud", "builtin"]}),
+    )
+    assert composed is not None
+    result = composed.evaluate_accesses([(target, "write")])
+    assert result is not None
+    assert result.permission is PermissionLevel.ASK
+
+
+def test_unscoped_rule_only_claims_its_declared_axes() -> None:
+    """A ``layer``-less entry declaring only ``read`` must not answer ``write``.
+
+    ``_compile_path_entry`` fills every unmentioned axis with ``ASK``, so the
+    same object carries ``write=ASK`` / ``exec=ASK`` as placeholders.  Collecting
+    it for an axis it never declared downgrades a ``defaults`` DENY into an ASK
+    -- composed mode would be more permissive than plain mode, which always
+    filtered on ``action in rule.explicit_axes``.
+    """
+    target = Path("/tmp/unscoped-axes-probe").resolve()
+    base = {
+        "file_guard": {
+            "enabled": True,
+            "defaults": {"read": "allow", "write": "deny", "exec": "deny"},
+            "paths": [{"path": str(target), "read": "allow"}],
+        },
+    }
+    # Plain mode is the reference: an undeclared axis falls through to defaults.
+    plain = build_file_guard_checker(base)
+    assert plain is not None
+    plain_write = plain.evaluate_accesses([(target, "write")])
+    assert plain_write is not None
+    assert plain_write.permission is PermissionLevel.DENY
+    plain_read = plain.evaluate_accesses([(target, "read")])
+    assert plain_read is None  # read: allow
+
+    composed = build_file_guard_checker(
+        dict(base, composition={"source_order": ["user", "cloud", "builtin"]}),
+    )
+    assert composed is not None
+    composed_write = composed.evaluate_accesses([(target, "write")])
+    assert composed_write is not None
+    assert composed_write.permission is PermissionLevel.DENY, "composed must not be looser than plain"
+    composed_exec = composed.evaluate_accesses([(target, "exec")])
+    assert composed_exec is not None
+    assert composed_exec.permission is PermissionLevel.DENY
+    # The declared axis still resolves through the unscoped pseudo-layer.
+    assert composed.evaluate_accesses([(target, "read")]) is None
