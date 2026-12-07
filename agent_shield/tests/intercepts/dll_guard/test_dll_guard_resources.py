@@ -4,6 +4,7 @@ import asyncio
 import os
 import sys
 from pathlib import Path
+from zipfile import ZipFile
 
 import pytest
 
@@ -51,7 +52,7 @@ def policy(tmp_path, *, paths=None, net=None, tools=None):
     )
 
 
-async def run_client(tmp_path, engine, arguments, *, approved=True, approval=None):
+async def run_client(tmp_path, engine, arguments, *, approved=True, approval=None, executable=CLIENT):
     registry, cards = RuntimeApprovalRequests(), []
 
     async def emit(card):
@@ -70,7 +71,7 @@ async def run_client(tmp_path, engine, arguments, *, approved=True, approval=Non
             execution.seed_approved_operation(approval)
         process = await execution.launch(
             asyncio.create_subprocess_exec,
-            str(CLIENT),
+            str(executable),
             *map(str, arguments),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -222,24 +223,56 @@ async def test_confirmed_root_url_matches_native_winhttp(tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("allowed", [True, False])
-async def test_volume_mount_point_query(tmp_path, allowed, monkeypatch):
+@pytest.mark.parametrize("operation", ["volume", "volume_path"])
+async def test_volume_metadata_query_requires_root_read(tmp_path, allowed, operation, monkeypatch):
     drive = tmp_path.drive
     checked = []
+    raw_checked = []
     original = WindowsGuardExecution.check_access
 
     async def decide_root(execution, pid, path, action):
         if path == "\\??\\" + drive + "\\":
             checked.append(action)
             return allowed
+        if path == "\\??\\" + drive:
+            raw_checked.append(action)
         return await original(execution, pid, path, action)
 
     monkeypatch.setattr(WindowsGuardExecution, "check_access", decide_root)
+    raw_drive = nt_path("\\\\.\\", drive)
+    query = drive + "\\" if operation == "volume" else nt_path("\\\\?\\", str(tmp_path))
     code, output, cards = await run_client(
-        tmp_path, policy(tmp_path), [drive + "\\", "unused", "volume"]
+        tmp_path, policy(tmp_path), [query, raw_drive, operation]
     )
     assert checked and set(checked) == {1}
-    assert code == (0 if allowed else 44) and not cards, output
-    assert (b"VOLUME=1" if allowed else b"VOLUME=0 ERROR=5") in output[0]
+    assert not cards, output
+    if operation == "volume":
+        assert code == (0 if allowed else 44), output
+        assert (b"VOLUME=1" if allowed else b"VOLUME=0 ERROR=5") in output[0]
+    else:
+        assert 1 in raw_checked and b"RAW_ERROR=5" in output[0]
+        if allowed:
+            assert code == 0 and b"VOLUME_PATH=1" in output[0], output
+            assert b"ROOT=" + nt_path("\\\\?\\", drive + "\\").encode() in output[0]
+
+
+@pytest.mark.asyncio
+async def test_windows_tar_creates_readable_zip(tmp_path):
+    tar = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "tar.exe"
+    if not tar.is_file():
+        pytest.skip("Windows tar.exe is unavailable")
+    source = tmp_path / "input.txt"
+    source.write_bytes(b"guarded tar fixture")
+    archive = tmp_path / "result.zip"
+
+    code, output, cards = await run_client(
+        tmp_path, policy(tmp_path), ["-a", "-c", "-f", archive, "-C", tmp_path, source.name],
+        executable=tar,
+    )
+
+    assert code == 0 and not cards, output
+    with ZipFile(archive) as contents:
+        assert contents.read(source.name) == source.read_bytes()
 
 
 @pytest.mark.asyncio

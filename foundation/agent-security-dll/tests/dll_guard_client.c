@@ -251,6 +251,17 @@ int wmain(int argc,wchar_t **argv) {
         wchar_t name[MAX_PATH];BOOL ok=GetVolumeNameForVolumeMountPointW(argv[1],name,MAX_PATH);
         printf("VOLUME=%d ERROR=%lu\n",ok,GetLastError());return ok?0:44;
     }
+    if(argc>3&&!wcscmp(argv[3],L"volume_path")) {
+        wchar_t name[MAX_PATH]={0};
+        BOOL ok=GetVolumePathNameW(argv[1],name,MAX_PATH);
+        DWORD error=ok?ERROR_SUCCESS:GetLastError();
+        HANDLE raw=CreateFileW(argv[2],FILE_READ_ATTRIBUTES|SYNCHRONIZE,
+                              FILE_SHARE_READ|FILE_SHARE_WRITE,NULL,OPEN_EXISTING,0,NULL);
+        DWORD raw_error=raw==INVALID_HANDLE_VALUE?GetLastError():ERROR_SUCCESS;
+        if(raw!=INVALID_HANDLE_VALUE)CloseHandle(raw);
+        printf("VOLUME_PATH=%d ERROR=%lu RAW_ERROR=%lu ROOT=%ls\n",ok,error,raw_error,name);
+        return ok?0:44;
+    }
     if(argc>3&&!wcscmp(argv[3],L"volume_data")) {
         HANDLE file=CreateFileW(argv[1],GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,NULL,OPEN_EXISTING,0,NULL);
         if(file==INVALID_HANDLE_VALUE){printf("VOLUME_DATA_DENIED=%lu\n",GetLastError());return 45;}
