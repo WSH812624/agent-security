@@ -102,7 +102,8 @@ def test_search_runner_filters_matches_and_skips_junctions(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_windows_search_uses_runner_ipc_and_audits_success(tmp_path, monkeypatch):
+@pytest.mark.parametrize("sandbox_runtime", ["process", "windows"])
+async def test_windows_search_uses_runner_ipc_and_audits_success(tmp_path, monkeypatch, sandbox_runtime):
     runtime = _RuntimeHarness()
     items = [{"name": "file.txt"}]
     roundtrip = runtime.seed_search_runner("sandbox", items)
@@ -111,7 +112,10 @@ async def test_windows_search_uses_runner_ipc_and_audits_success(tmp_path, monke
         runtime=runtime, audit_logger=audit, state_dir=tmp_path,
         policy_engine=Mock(), policy_reader=SimpleNamespace(load_policy=SecurityPolicy),
     )
-    monkeypatch.setattr(manager, "_sandboxes", {"sandbox": SandboxRef(id="sandbox", phase=SandboxPhase.READY)})
+    monkeypatch.setattr(manager, "_sandboxes", {
+        "sandbox": SandboxRef(id="sandbox", phase=SandboxPhase.READY, runtime=sandbox_runtime),
+    })
+    monkeypatch.setattr(manager, "_runtime_for", lambda _ref: runtime)
     monkeypatch.setattr(manager, "_enforce_path_policy", AsyncMock())
     assert await manager.search_files_in_sandbox("sandbox", "project", "*.txt") == items
     assert roundtrip.call_args.args[2:4] == (

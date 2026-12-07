@@ -11,7 +11,7 @@ security-object category.
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
@@ -111,10 +111,17 @@ def _dialect_from_args(tool_args: Mapping[str, Any]) -> CommandDialect | None:
     return None
 
 
-def is_shell_tool(tool_name: str) -> bool:
-    """Return whether ``tool_name`` is a known command-entry tool (Table A)."""
+def is_shell_tool(tool_name: str, shell_tools: Iterable[str] | None = None) -> bool:
+    """Return whether ``tool_name`` is a known command-entry tool (Table A).
 
-    return _tool_basename(tool_name) in _COMMAND_ENTRY_TOOLS
+    With ``shell_tools`` (d1, resolved from ``categories.shell``) membership is
+    checked against that injected set instead of the hardcoded entry table.
+    """
+
+    basename = _tool_basename(tool_name)
+    if shell_tools is None:
+        return basename in _COMMAND_ENTRY_TOOLS
+    return basename in {_tool_basename(name) for name in shell_tools if isinstance(name, str)}
 
 
 def coerce_command_dialect(dialect: CommandDialect | str | None) -> CommandDialect | None:

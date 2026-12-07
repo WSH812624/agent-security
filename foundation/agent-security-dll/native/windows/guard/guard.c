@@ -63,8 +63,9 @@ static QueryAttributesFn original_query_attributes;
 static QueryAttributesFn original_query_full_attributes;
 static QueryProcessFn query_process;
 static DWORD tls_slot = TLS_OUT_OF_INDEXES;
-static DWORD mount_query_slot = TLS_OUT_OF_INDEXES;
+static DWORD volume_query_slot = TLS_OUT_OF_INDEXES;
 static BOOL (WINAPI *original_mount_name)(LPCWSTR,LPWSTR,DWORD);
+static BOOL (WINAPI *original_volume_path)(LPCWSTR,LPWSTR,DWORD);
 static wchar_t self_path[1024];
 static LONG sequence;
 static GuardSessionConfig config;
@@ -235,15 +236,23 @@ static int runtime_device(LPCWSTR path) {
     return 0;
 }
 
-static BOOL WINAPI hook_mount_name(LPCWSTR mount,LPWSTR name,DWORD length) {
-    /* The API closes its internal handle and returns only the volume name. */
-    void *previous=TlsGetValue(mount_query_slot);
-    if(!TlsSetValue(mount_query_slot,(void*)1))return FALSE;
-    BOOL ok=original_mount_name(mount,name,length);
+static BOOL query_volume_name(BOOL (WINAPI *query)(LPCWSTR,LPWSTR,DWORD),LPCWSTR path,LPWSTR name,DWORD length) {
+    /* These APIs close their internal handles and return only volume names. */
+    void *previous=TlsGetValue(volume_query_slot);
+    if(!TlsSetValue(volume_query_slot,(void*)1))return FALSE;
+    BOOL ok=query(path,name,length);
     DWORD error=GetLastError();
-    TlsSetValue(mount_query_slot,previous);
+    TlsSetValue(volume_query_slot,previous);
     SetLastError(error);
     return ok;
+}
+
+static BOOL WINAPI hook_mount_name(LPCWSTR mount,LPWSTR name,DWORD length) {
+    return query_volume_name(original_mount_name,mount,name,length);
+}
+
+static BOOL WINAPI hook_volume_path(LPCWSTR file,LPWSTR name,DWORD length) {
+    return query_volume_name(original_volume_path,file,name,length);
 }
 
 static int approve_open(wchar_t *path,POBJECT_ATTRIBUTES attrs,ACCESS_MASK access,ULONG disp,ULONG options) {
@@ -257,9 +266,9 @@ static int approve_open(wchar_t *path,POBJECT_ATTRIBUTES attrs,ACCESS_MASK acces
        the link. Check the runtime write here; task policy sees the full pair
        at NtSetInformationFile, before the directory entry is created. */
     if(hardlink_metadata_open(path,access,disp,options))return decide(50,path);
-    /* Mount-point queries open a drive for metadata. Only these limited
+    /* Volume queries open a drive for metadata. Only these limited
        rights can use the root's read policy. Raw data opens keep the NT name. */
-    if(TlsGetValue(mount_query_slot)&&!(access&~(FILE_READ_ATTRIBUTES|SYNCHRONIZE))&&disp==1&&!(options&0x1000)
+    if(TlsGetValue(volume_query_slot)&&!(access&~(FILE_READ_ATTRIBUTES|SYNCHRONIZE))&&disp==1&&!(options&0x1000)
        &&!wcsncmp(path,L"\\??\\",4)
        &&((path[4]>=L'A'&&path[4]<=L'Z')||(path[4]>=L'a'&&path[4]<=L'z'))
        &&path[5]==L':'&&!path[6]) {
@@ -552,7 +561,7 @@ static int install(void) {
     if (!guard_process_architecture(GetCurrentProcess(), architecture, sizeof(architecture)) ||
         strcmp(architecture, sizeof(void*) == 4 ? "x86" : "x64") != 0) return 0;
     tls_slot=TlsAlloc(); if(tls_slot==TLS_OUT_OF_INDEXES) return 0;
-    mount_query_slot=TlsAlloc(); if(mount_query_slot==TLS_OUT_OF_INDEXES)return 0;
+    volume_query_slot=TlsAlloc(); if(volume_query_slot==TLS_OUT_OF_INDEXES)return 0;
     hardlink_source_slot=TlsAlloc(); if(hardlink_source_slot==TLS_OUT_OF_INDEXES)return 0;
     managed_launch_slot=TlsAlloc(); if(managed_launch_slot==TLS_OUT_OF_INDEXES)return 0;
     guard(1);
@@ -580,6 +589,7 @@ static int install(void) {
         hook_query_full_attributes,(PVOID*)&original_query_full_attributes);
     if (!status) status = install_compound_file_hooks(GetModuleHandleW(L"kernel32.dll"));
     if(!status) status=guard_attach(GetProcAddress(kernel,"GetVolumeNameForVolumeMountPointW"),hook_mount_name,(void**)&original_mount_name);
+    if(!status) status=guard_attach(GetProcAddress(kernel,"GetVolumePathNameW"),hook_volume_path,(void**)&original_volume_path);
     if(!status) status=guard_attach(GetProcAddress(kernel,"CreateProcessInternalW"),hook_process,(void**)&original_process);
     if(!status) status=guard_attach(GetProcAddress(ntdll,"NtCreateUserProcess"),hook_user_process,(void**)&original_user_process);
     if(!status) status=install_network_hooks();

@@ -68,11 +68,11 @@ static BOOL stop_shield(void) {
     if (cache_revoked) { CloseHandle(cache_revoked); cache_revoked=NULL; }
     ZeroMemory(allow_entries,sizeof(allow_entries));
     if (tls_slot!=TLS_OUT_OF_INDEXES) TlsFree(tls_slot);
-    if (mount_query_slot!=TLS_OUT_OF_INDEXES) TlsFree(mount_query_slot);
+    if (volume_query_slot!=TLS_OUT_OF_INDEXES) TlsFree(volume_query_slot);
     if (hardlink_source_slot!=TLS_OUT_OF_INDEXES) TlsFree(hardlink_source_slot);
     hardlink_source_slot=TLS_OUT_OF_INDEXES;
     if (managed_launch_slot!=TLS_OUT_OF_INDEXES) TlsFree(managed_launch_slot);
-    tls_slot=mount_query_slot=managed_launch_slot=TLS_OUT_OF_INDEXES;
+    tls_slot=volume_query_slot=managed_launch_slot=TLS_OUT_OF_INDEXES;
     query_process=NULL; query_object=NULL; query_attributes=NULL;
     ZeroMemory(&config,sizeof(config));
     return TRUE;

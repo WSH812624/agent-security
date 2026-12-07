@@ -1,11 +1,15 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 
-"""Merge caller-supplied builtin sensitive paths into ``file_guard.paths``.
+"""Merge builtin sensitive-path floors into ``file_guard.paths``.
 
-The path list used to be read from a package YAML file. The caller now puts
-that same list on ``config["builtin"]["sensitive_paths"]``. Evaluation still
-consumes the merged ``paths`` only. Builtin ``action`` is copied onto
-read/write/exec. An overlay cannot widen a builtin path to allow.
+The path list used to be read from a package YAML file. It is now embedded
+Python data (d2): :func:`FileGuardComponent.configure` merges the package
+floors into ``file_guard.paths`` internally when the host config explicitly
+turns ``package_builtin_rules`` on — hosts never import shield internals to
+seed the section (Q1). A caller-supplied ``config["builtin"]["sensitive_paths"]``
+list stays an override surface and is merged on top of the package floors.
+Builtin ``action`` is copied onto read/write/exec; an overlay cannot widen a
+builtin path to allow.
 """
 from __future__ import annotations
 
@@ -21,6 +25,42 @@ logger = logging.getLogger(__name__)
 _HOME_PREFIX = "~/"
 _VALID_ACTIONS = frozenset({"ask", "deny", "allow"})
 _AXIS_RANK = {"deny": 0, "ask": 1, "allow": 2}
+
+# Package default path floors (d2): the develop builtin_rules.yaml
+# ``sensitive_paths`` list embedded as Python data. FileGuardComponent merges
+# it into ``file_guard.paths`` when the host explicitly enables
+# ``package_builtin_rules``; a caller-supplied ``builtin.sensitive_paths``
+# section is an override surface merged on top of these floors.
+# Builtin actions can never be widened to allow by an overlay.
+_PACKAGE_SENSITIVE_PATHS: tuple[dict[str, Any], ...] = (
+    {"id": "home_ssh", "path": "~/.ssh/**", "match": "glob", "severity": "CRITICAL", "action": "deny"},
+    {"id": "any_ssh", "path": "**/.ssh/**", "match": "glob", "severity": "CRITICAL", "action": "deny"},
+    {"id": "any_env", "path": "**/.env", "match": "glob", "severity": "CRITICAL", "action": "deny"},
+    {"id": "any_env_ext", "path": "**/.env.*", "match": "glob", "severity": "CRITICAL", "action": "deny"},
+    {"id": "any_id_rsa", "path": "**/id_rsa", "match": "glob", "severity": "CRITICAL", "action": "deny"},
+    {"id": "any_id_rsa_ext", "path": "**/id_rsa.*", "match": "glob", "severity": "CRITICAL", "action": "deny"},
+    {"id": "any_id_ed25519", "path": "**/id_ed25519", "match": "glob", "severity": "CRITICAL", "action": "deny"},
+    {"id": "any_id_ed25519_ext", "path": "**/id_ed25519.*", "match": "glob", "severity": "CRITICAL", "action": "deny"},
+    {"id": "any_pem", "path": "**/*.pem", "match": "glob", "severity": "CRITICAL", "action": "deny"},
+    {"id": "any_pfx", "path": "**/*.pfx", "match": "glob", "severity": "CRITICAL", "action": "deny"},
+    {"id": "any_key", "path": "**/*.key", "match": "glob", "severity": "CRITICAL", "action": "deny"},
+    {"id": "home_aws", "path": "~/.aws/**", "match": "glob", "severity": "HIGH", "action": "ask"},
+    {"id": "home_gnupg", "path": "~/.gnupg/**", "match": "glob", "severity": "HIGH", "action": "ask"},
+    {"id": "home_kube", "path": "~/.kube/**", "match": "glob", "severity": "HIGH", "action": "ask"},
+    {"id": "home_docker_config", "path": "~/.docker/config.json", "match": "glob", "severity": "HIGH", "action": "ask"},
+    {"id": "home_netrc", "path": "~/.netrc", "match": "glob", "severity": "HIGH", "action": "ask"},
+    {"id": "home_npmrc", "path": "~/.npmrc", "match": "glob", "severity": "HIGH", "action": "ask"},
+    {"id": "home_gcloud", "path": "~/.config/gcloud/**", "match": "glob", "severity": "HIGH", "action": "ask"},
+)
+
+
+def package_sensitive_paths() -> list[dict[str, Any]]:
+    """Fresh copies of the embedded package floors; internal configure input.
+
+    Not part of any public surface: hosts must not import or call this (Q1) —
+    FileGuardComponent merges the floors itself.
+    """
+    return [dict(item) for item in _PACKAGE_SENSITIVE_PATHS]
 
 
 def _expand_home_path(raw: str) -> str:
@@ -155,4 +195,7 @@ def merge_builtin_sensitive_paths(
     return permissions
 
 
-__all__ = ["merge_builtin_sensitive_paths", "normalize_builtin_sensitive_paths"]
+__all__ = [
+    "merge_builtin_sensitive_paths",
+    "normalize_builtin_sensitive_paths",
+]

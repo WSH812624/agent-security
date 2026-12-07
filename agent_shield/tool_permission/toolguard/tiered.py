@@ -6,6 +6,20 @@ The engine expands candidates (original / unwrapped / subcommands).  This
 component judges **one** candidate:
 
     approval → rules → tool baseline → defaults → ASK
+
+Migrations from the develop engine (all component-internal, no new public
+surface):
+- M1: a rule with neither explicit ``action`` nor ``severity`` does not
+  participate in judgement (develop skips it; the table below only maps
+  non-empty severities).
+- M2: a pipeline whose right-hand side is an interpreter from the develop
+  ``_INTERPRETER_SINK_NAMES`` list lifts the candidate to the configured
+  ``guard_actions.interpreter_sink`` level (default ASK), label
+  ``tiered_policy:shell_guard:interpreter_sink``.
+- M3: literal-command fast path (``match_literal_policy``) driven by
+  ``skill_authorization.enabled``; it can only allow or hand back.
+- d1: ``categories.shell`` injection resolves the shell tool set and expands
+  the ``"shell"`` rule-tools shorthand at configure time.
 """
 
 from __future__ import annotations
@@ -17,8 +31,16 @@ from collections.abc import Mapping
 from fnmatch import translate
 from typing import Any
 
+from ..fileguard.tool_categories import shell_tools_from_config
+from ..fileguard.unix_bash_literal import (
+    literal_shell_enabled,
+    match_literal_pattern,
+    parse_literal_shell,
+    pattern_binds_command,
+)
 from ..models import PermissionLevel, PermissionResult
-from ..routing import RouteContext
+from ..routing import CandidateKind, RouteContext, supports_ast_subcommand_split
+from . import shell_ast as _shell_ast
 from .builtin_rules import SHELL_TOOLS, package_command_rules
 
 logger = logging.getLogger(__name__)
@@ -30,8 +52,24 @@ _STRICTNESS = {
     PermissionLevel.UNDETERMINED: 2,
     PermissionLevel.ALLOW: 3,
 }
-_SHELL_TOOLS = frozenset(SHELL_TOOLS)
+_DEFAULT_SHELL_TOOLS = frozenset(SHELL_TOOLS)
 _FALSE_STRINGS = frozenset({"false", "0", "no", "off"})
+_PIPE_OPS = frozenset({"|", "|&"})
+_SHELL_CATEGORY = "shell"
+
+# M2: develop ``_INTERPRETER_SINK_NAMES`` — a pipeline whose RHS is one of
+# these interpreters is an execution sink regardless of stdin / -c form.
+_INTERPRETER_SINK_NAMES = frozenset({
+    "bash", "sh", "zsh", "dash", "ash", "fish",
+    "python", "python3", "pythonw", "py",
+    "node", "nodejs",
+    "ruby", "perl",
+    "pwsh", "powershell",
+    "cmd",
+    "iex", "invoke-expression", "invoke-command",
+})
+
+_INTERPRETER_SINK_LABEL = f"{_PREFIX}:shell_guard:interpreter_sink"
 
 
 def _as_rules(value: object) -> list[dict[str, Any]]:
@@ -49,18 +87,41 @@ def _level(value: object) -> PermissionLevel | None:
         return None
 
 
-def _tools(rule: Mapping[str, Any]) -> tuple[str, ...]:
+def _rule_participates(rule: Mapping[str, Any]) -> bool:
+    """M1: drop rules that carry neither an explicit action nor a severity.
+
+    develop skips such rules in ``_collect_param_rule_hits`` (missing action),
+    so a silent rule must not lift the decision to ASK.
+    """
+    if _level(rule.get("action")) is not None:
+        return True
+    return bool(str(rule.get("severity") or "").strip())
+
+
+def _tools(rule: Mapping[str, Any], shell_tools: frozenset[str]) -> tuple[str, ...]:
     raw = rule.get("tools", ())
     values = (raw,) if isinstance(raw, str) else raw
     if not isinstance(values, (list, tuple, set, frozenset)):
         return ()
-    return tuple(value.strip() for value in values if isinstance(value, str) and value.strip())
+    expanded: list[str] = []
+    for value in values:
+        if not isinstance(value, str) or not value.strip():
+            continue
+        name = value.strip()
+        if name == _SHELL_CATEGORY:
+            # d1: the former unsupported "shell" shorthand now expands to the
+            # configured (or default) shell tool set at configure time.
+            expanded.extend(sorted(shell_tools))
+        else:
+            expanded.append(name)
+    return tuple(expanded)
 
 
-def _rule_targets_tool(rule: Mapping[str, Any], tool_name: str) -> bool:
+def _rule_targets_tool(
+    rule: Mapping[str, Any], tool_name: str, shell_tools: frozenset[str],
+) -> bool:
     names = rule["_tools"]
-    # The former "shell" category shorthand is intentionally not supported.
-    return tool_name in names and all(name in _SHELL_TOOLS for name in names)
+    return tool_name in names and all(name in shell_tools for name in names)
 
 
 def _command_text(args: Mapping[str, Any]) -> str:
@@ -75,6 +136,27 @@ def _package_rules_enabled(value: object) -> bool:
     if isinstance(value, bool):
         return value
     return not (isinstance(value, str) and value.strip().lower() in _FALSE_STRINGS)
+
+
+def _interpreter_sink_action(config: Mapping[str, Any]) -> PermissionLevel:
+    """M2 response for the interpreter-sink check; mirrors the structure layer."""
+    legacy = config.get("shell_guard")
+    if isinstance(legacy, Mapping) and legacy.get("interpreter_sink") is False:
+        return PermissionLevel.ALLOW
+    configured = config.get("guard_actions")
+    if isinstance(configured, Mapping):
+        level = _level(configured.get("interpreter_sink"))
+        if level is not None:
+            return level
+    return PermissionLevel.ASK
+
+
+def _categories_shell_configured(config: Mapping[str, Any]) -> bool:
+    raw = config.get("categories")
+    names = raw.get("shell") if isinstance(raw, Mapping) else None
+    return isinstance(names, list) and any(
+        isinstance(name, str) and name.strip() for name in names
+    )
 
 
 def _compile_wildcard(pattern: str) -> re.Pattern[str] | None:
@@ -132,6 +214,23 @@ def _rule_matches(
     return command == rule["_exact"]
 
 
+def _literal_rule_matches(rule: Mapping[str, Any], command: str) -> bool:
+    """Fast-path matching: wildcard patterns use literal-pattern semantics."""
+    if not command or not rule["_is_command"]:
+        return False
+    kind = rule["_kind"]
+    if kind == "regex":
+        return any(
+            pattern.search(text)
+            for pattern in rule["_patterns"]
+            for text in (command, command.replace("\\", "/"))
+        )
+    if kind == "wildcard":
+        pattern = rule.get("_pattern_raw")
+        return bool(pattern) and match_literal_pattern(command, pattern)
+    return command == rule["_exact"]
+
+
 def _pattern(rule: Mapping[str, Any]) -> str | None:
     pattern = rule.get("pattern")
     return pattern.strip() if isinstance(pattern, str) and pattern.strip() else None
@@ -143,6 +242,7 @@ def _rule_level(rule: Mapping[str, Any], permission_mode: str) -> PermissionLeve
         return action
     severity = str(rule.get("severity") or "").strip().upper()
     if not severity:
+        # Unreachable for configured rules (M1 filters them); stay fail-closed.
         return PermissionLevel.ASK
     if severity == "LOW":
         return PermissionLevel.ALLOW
@@ -160,10 +260,25 @@ def _rule_label(namespace: str, rule: Mapping[str, Any]) -> str:
     return f"{namespace}[{rid}]" if isinstance(rid, str) and rid else f"{namespace}[?]"
 
 
+def _sink_basename(sub: Any) -> str:
+    argv = getattr(sub, "argv", ()) or ()
+    if argv:
+        token = str(argv[0])
+    else:
+        text = str(getattr(sub, "text", "") or "").strip()
+        token = text.split()[0] if text.split() else ""
+    base = token.strip("\"'").replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return base[:-4] if base.endswith(".exe") else base
+
+
 class TieredPolicyComponent:
     """Judge one candidate: approvals, rules, tool baselines and defaults."""
 
     def __init__(self) -> None:
+        self._config: dict[str, Any] = {}
+        self._shell_tools: frozenset[str] = _DEFAULT_SHELL_TOOLS
+        self._categories_shell_explicit = False
+        self._sink_action = PermissionLevel.ASK
         self._tools: dict[str, tuple[PermissionLevel, str]] = {}
         self._default: PermissionLevel | None = None
         self._builtin_rules: list[dict[str, Any]] = []
@@ -175,9 +290,13 @@ class TieredPolicyComponent:
         if not isinstance(config, Mapping):
             raise TypeError("config must be a mapping")
         prepared = dict(config)
+        self._config = prepared
+        self._shell_tools = shell_tools_from_config(prepared)
+        self._categories_shell_explicit = _categories_shell_configured(prepared)
+        self._sink_action = _interpreter_sink_action(prepared)
         tools = prepared.get("tools")
         defaults = prepared.get("defaults")
-        all_rules = _as_rules(prepared.get("rules"))
+        all_rules = [rule for rule in _as_rules(prepared.get("rules")) if _rule_participates(rule)]
         overrides = _as_rules(prepared.get("approval_overrides"))
         mode = str(prepared.get("permission_mode", "normal")).strip().lower()
         if mode not in {"normal", "strict"}:
@@ -189,6 +308,9 @@ class TieredPolicyComponent:
             builtins = []
         elif not builtins:
             builtins = package_command_rules()
+            if self._categories_shell_explicit:
+                # d1: package detectors follow the injected shell tool set.
+                builtins = [{**rule, "tools": sorted(self._shell_tools)} for rule in builtins]
 
         # A user action override is addressed by one tool name plus the pattern, never a
         # rule id.  It replaces the action of that builtin detector for that tool only.
@@ -197,7 +319,7 @@ class TieredPolicyComponent:
             pattern = _pattern(rule)
             if pattern is None:
                 continue
-            for tool in _tools(rule):
+            for tool in _tools(rule, self._shell_tools):
                 builtin_pairs.add((tool, pattern))
         action_overrides: dict[tuple[str, str], PermissionLevel] = {}
         configured_users: list[dict[str, Any]] = []
@@ -206,17 +328,19 @@ class TieredPolicyComponent:
             action = _level(rule.get("action"))
             covered: set[str] = set()
             if pattern is not None and action is not None:
-                covered = {tool for tool in _tools(rule) if (tool, pattern) in builtin_pairs}
+                covered = {tool for tool in _tools(rule, self._shell_tools) if (tool, pattern) in builtin_pairs}
                 action_overrides.update({(tool, pattern): action for tool in covered})
-            remaining = [tool for tool in _tools(rule) if tool not in covered]
+            remaining = [tool for tool in _tools(rule, self._shell_tools) if tool not in covered]
             if covered and not remaining:
                 continue
             configured_users.append(
-                self._prepare_rule({**rule, "tools": remaining} if covered else rule, mode)
+                self._prepare_rule(
+                    {**rule, "tools": remaining} if covered else rule, mode, self._shell_tools,
+                )
             )
         configured_builtins: list[dict[str, Any]] = []
         for rule in builtins:
-            prepared_rule = self._prepare_rule(dict(rule), mode)
+            prepared_rule = self._prepare_rule(dict(rule), mode, self._shell_tools)
             pattern = _pattern(rule)
             prepared_rule["_by_tool"] = {
                 tool: action_overrides[(tool, pattern)]
@@ -224,7 +348,9 @@ class TieredPolicyComponent:
                 if pattern is not None and (tool, pattern) in action_overrides
             }
             configured_builtins.append(prepared_rule)
-        prepared_overrides = [self._prepare_rule(rule, mode) for rule in overrides]
+        prepared_overrides = [
+            self._prepare_rule(rule, mode, self._shell_tools) for rule in overrides
+        ]
         baselines: dict[str, tuple[PermissionLevel, str]] = {}
         for name, raw in (tools.items() if isinstance(tools, Mapping) else ()):
             suffix = ".*" if isinstance(raw, Mapping) else ""
@@ -260,11 +386,215 @@ class TieredPolicyComponent:
 
         baseline = self._tools.get(tool_name)
         command = _command_text(tool_args)
-        is_shell = bool(route is not None and route.is_shell) or tool_name in _SHELL_TOOLS
+        is_shell = bool(route is not None and route.is_shell) or tool_name in self._shell_tools
+        sink = self._interpreter_sink_hit(command, route, is_shell)
         judged = self._judge(tool_name, command, baseline, is_shell=is_shell)
+        if sink is None:
+            return None if judged is None else self._result(*judged)
+        sink_result = self._result(*sink)
         if judged is None:
+            return sink_result
+        judged_result = self._result(*judged)
+        if _STRICTNESS[judged_result.permission] < _STRICTNESS[sink_result.permission]:
+            return judged_result
+        # Equal or stricter sink: the interpreter-sink label wins the tie so
+        # hosts can attribute the lift to the structure口径 (develop parity).
+        return sink_result
+
+    def _interpreter_sink_hit(
+        self,
+        command: str,
+        route: RouteContext | None,
+        is_shell: bool,
+    ) -> tuple[PermissionLevel, str] | None:
+        """M2: pipeline whose RHS basename is a known interpreter → configured level."""
+        if not is_shell or self._sink_action is PermissionLevel.ALLOW:
             return None
-        return self._result(*judged)
+        if not command or "|" not in command:
+            return None
+        # Subcommand candidates have no pipeline context; the structure floor
+        # owns parse failures.
+        if route is not None and route.kind is CandidateKind.SUBCOMMAND:
+            return None
+        dialect = route.command_dialect if route is not None else None
+        if not supports_ast_subcommand_split(dialect):
+            return None
+        # Module-attribute access keeps the parse patchable in tests, in line
+        # with the structure layer.
+        parse = _shell_ast.parse_shell_for_permission(command, dialect=dialect)
+        if parse.kind != "ok":
+            return None
+        leaves = parse.subcommands
+        for _left, op, right in parse.edges:
+            if op in _PIPE_OPS and 0 <= right < len(leaves):
+                if _sink_basename(leaves[right]) in _INTERPRETER_SINK_NAMES:
+                    return self._sink_action, _INTERPRETER_SINK_LABEL
+        # Compat when stubs omit edges: parent_operators on non-first leaves.
+        for sub in leaves[1:]:
+            ops = sub.parent_operators or ()
+            if not any(op in _PIPE_OPS for op in ops):
+                continue
+            if _sink_basename(sub) in _INTERPRETER_SINK_NAMES:
+                return self._sink_action, _INTERPRETER_SINK_LABEL
+        return None
+
+    def match_literal_policy(
+        self,
+        tool_name: str,
+        tool_args: Mapping[str, object],
+    ) -> PermissionResult | None:
+        """M3 literal fast path: explicit allow, inherited deny, or hand back.
+
+        Active only when the host wrote ``skill_authorization.enabled`` and the
+        invocation can run as POSIX. The whole command (heredoc body included)
+        must parse as literal commands. Whole-command restrictions decide
+        first (DENY short-circuits, ASK blocks the fast path); every literal
+        call is then judged on its own and the strictest wins. Without
+        per-call binding evidence the fast path returns ``None`` so the regular
+        pipeline keeps shell_guard / HITL behaviour. Windows never enables it
+        (``parse_literal_shell`` returns ``None`` on ``nt``).
+        """
+
+        if not literal_shell_enabled(self._config, tool_name, tool_args):
+            return None
+        if tool_name not in self._shell_tools:
+            return None
+        command = _command_text(tool_args)
+        plan = parse_literal_shell(command)
+        if plan is None:
+            return None
+        baseline = self._tools.get(tool_name)
+        if baseline is not None and baseline[0] is PermissionLevel.DENY:
+            return self._result(*baseline)
+        explicit = True
+        hit = self._rules_only(tool_name, command)
+        if hit is not None:
+            level, label = hit
+            if level is PermissionLevel.DENY:
+                return self._result(PermissionLevel.DENY, f"{_PREFIX}:full_command:{label}")
+            if level is not PermissionLevel.ALLOW:
+                explicit = False
+        decisions: list[tuple[str, PermissionLevel, str]] = []
+        for call in plan.commands:
+            permission, matched = self._literal_single_invocation(tool_name, call.text, baseline)
+            decisions.append((call.text, permission, matched))
+            explicit = explicit and self._literal_explicit_allow(tool_name, call)
+        permission, matched = self._aggregate_literal(decisions)
+        if permission is PermissionLevel.DENY or explicit:
+            return self._result(permission, matched)
+        return None
+
+    def _literal_param_hits(
+        self,
+        rules: list[dict[str, Any]],
+        namespace: str,
+        tool_name: str,
+        command: str,
+    ) -> list[tuple[PermissionLevel, str]]:
+        hits: list[tuple[PermissionLevel, str]] = []
+        for rule in rules:
+            decision = rule["_by_tool"].get(tool_name, rule["_decision"])
+            if not _rule_targets_tool(rule, tool_name, self._shell_tools):
+                continue
+            if not _literal_rule_matches(rule, command):
+                continue
+            hits.append((decision, _rule_label(namespace, rule)))
+        return hits
+
+    def _literal_override_hits(
+        self,
+        tool_name: str,
+        command: str,
+        rules: list[dict[str, Any]] | None = None,
+    ) -> list[str]:
+        labels: list[str] = []
+        for rule in (self._approval_overrides if rules is None else rules):
+            if rule["_explicit_action"] is not PermissionLevel.ALLOW:
+                continue
+            if not _rule_targets_tool(rule, tool_name, self._shell_tools):
+                continue
+            if not _literal_rule_matches(rule, command):
+                continue
+            labels.append(_rule_label("approval_overrides", rule))
+        return labels
+
+    @staticmethod
+    def _finalize_literal(
+        hits: list[tuple[PermissionLevel, str]], namespace: str,
+    ) -> tuple[PermissionLevel, str]:
+        if any(level is PermissionLevel.DENY for level, _ in hits):
+            labels = sorted({label for level, label in hits if level is PermissionLevel.DENY})
+            return PermissionLevel.DENY, f"{_PREFIX}:{namespace}:deny:" + "+".join(labels)
+        level = _strictest(*(level for level, _ in hits))
+        labels = sorted({label for hit_level, label in hits if hit_level is level})
+        return level, f"{_PREFIX}:{namespace}:" + "+".join(labels)
+
+    def _literal_single_invocation(
+        self,
+        tool_name: str,
+        command: str,
+        baseline: tuple[PermissionLevel, str] | None,
+    ) -> tuple[PermissionLevel, str]:
+        """develop ordering: builtin deny → user deny → overrides → hits → baseline."""
+        builtin_hits = self._literal_param_hits(self._builtin_rules, "builtin", tool_name, command)
+        if any(level is PermissionLevel.DENY for level, _ in builtin_hits):
+            return self._finalize_literal(builtin_hits, "builtin")
+        user_hits = self._literal_param_hits(self._user_rules, "rules", tool_name, command)
+        if any(level is PermissionLevel.DENY for level, _ in user_hits):
+            return self._finalize_literal(user_hits, "rules")
+        override_labels = self._literal_override_hits(tool_name, command)
+        if override_labels:
+            return (
+                PermissionLevel.ALLOW,
+                f"{_PREFIX}:approval_overrides:" + "+".join(sorted(set(override_labels))),
+            )
+        if builtin_hits:
+            return self._finalize_literal(builtin_hits, "builtin")
+        if user_hits:
+            return self._finalize_literal(user_hits, "rules")
+        if baseline is not None:
+            return baseline
+        if self._default is not None:
+            return self._default, f"{_PREFIX}:defaults.*"
+        return PermissionLevel.ASK, f"{_PREFIX}:fallback(no_config)"
+
+    def _literal_explicit_allow(self, tool_name: str, call: Any) -> bool:
+        """Explicit evidence: an override / user allow rule bound to this call."""
+        for override in self._approval_overrides:
+            pattern = override.get("_pattern_raw")
+            if not (isinstance(pattern, str) and pattern and pattern_binds_command(pattern, call)):
+                continue
+            if self._literal_override_hits(tool_name, call.text, rules=[override]):
+                return True
+        if self._literal_param_hits(self._builtin_rules, "builtin", tool_name, call.text):
+            return False
+        for rule in self._user_rules:
+            pattern = rule.get("_pattern_raw")
+            if not (isinstance(pattern, str) and pattern and pattern_binds_command(pattern, call)):
+                continue
+            hits = self._literal_param_hits([rule], "rules", tool_name, call.text)
+            if hits and all(level is PermissionLevel.ALLOW for level, _ in hits):
+                return True
+        return False
+
+    @staticmethod
+    def _aggregate_literal(
+        decisions: list[tuple[str, PermissionLevel, str]],
+    ) -> tuple[PermissionLevel, str]:
+        if not decisions:
+            return PermissionLevel.ASK, f"{_PREFIX}:shell_subcommands:fallback"
+        if len(decisions) == 1:
+            _text, permission, matched = decisions[0]
+            return permission, matched
+        final = _strictest(*(permission for _, permission, _ in decisions))
+        contributing = sorted({
+            f"{command}=>{matched_rule}"
+            for command, permission, matched_rule in decisions
+            if permission is final
+        })
+        if not contributing:
+            return final, f"{_PREFIX}:shell_subcommands"
+        return final, f"{_PREFIX}:shell_subcommands:" + "+".join(contributing)
 
     def _judge(
         self,
@@ -295,7 +625,7 @@ class TieredPolicyComponent:
         for rule in self._approval_overrides:
             if rule["_explicit_action"] is not PermissionLevel.ALLOW:
                 continue
-            if not _rule_targets_tool(rule, tool_name):
+            if not _rule_targets_tool(rule, tool_name, self._shell_tools):
                 continue
             if not _rule_matches(rule, command):
                 continue
@@ -314,7 +644,9 @@ class TieredPolicyComponent:
         for namespace, rules in (("builtin", self._builtin_rules), ("rules", self._user_rules)):
             for rule in rules:
                 decision = rule["_by_tool"].get(tool_name, rule["_decision"])
-                if _rule_targets_tool(rule, tool_name) and _rule_matches(rule, command, decision):
+                if _rule_targets_tool(rule, tool_name, self._shell_tools) and _rule_matches(
+                    rule, command, decision,
+                ):
                     hits.append((decision, namespace, _rule_label(namespace, rule)))
         if not hits:
             return None
@@ -326,15 +658,18 @@ class TieredPolicyComponent:
         return level, f"{_PREFIX}:{namespace}{severity_label}:" + "+".join(selected)
 
     @staticmethod
-    def _prepare_rule(rule: dict[str, Any], mode: str) -> dict[str, Any]:
+    def _prepare_rule(
+        rule: dict[str, Any], mode: str, shell_tools: frozenset[str],
+    ) -> dict[str, Any]:
         """Compile regex rules once during configuration, not per evaluation."""
-        rule["_tools"] = _tools(rule)
+        rule["_tools"] = _tools(rule, shell_tools)
         rule["_is_command"] = str(rule.get("match_type") or "command").strip().lower() == "command"
         rule["_decision"] = _rule_level(rule, mode)
         rule["_by_tool"] = {}
         rule["_explicit_action"] = _level(rule.get("action"))
         raw = rule.get("pattern")
         pattern = raw.strip() if isinstance(raw, str) else ""
+        rule["_pattern_raw"] = pattern
         if pattern.lower().startswith("re:"):
             rule["_kind"] = "regex"
             patterns = []

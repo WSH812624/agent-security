@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from itertools import chain
 from types import MappingProxyType
 
-from ..models import PermissionLevel, PermissionResult
+from ..models import PermissionLevel, PermissionResult, PathHit
 from ..routing import RouteContext, is_network_tool
 from .address_policy import ConnectionPolicy, build_connection_policy, connection_rejection_reason
 from .builtin_rules import package_rules_enabled
@@ -72,6 +72,22 @@ def _check_rules(target: UrlTarget, state: _State) -> tuple[PermissionLevel, str
     if strongest is None:
         return state.default, "net_guard:defaults"
     return strongest, "|".join("net_guard:url:" + hit for hit in sorted(hits))
+
+
+def _hit_path(url: str, query: str | None) -> str:
+    """Redact secret query values so path_hits never carry them (audit parity)."""
+    if query is not None:
+        if not has_secret_query(query):
+            return url
+    elif "?" not in url:
+        return url
+    # Splitting on the first ``?`` keeps working when no scheme/path boundary
+    # exists (``https://host?token=..`` or scheme-less input), where skipping
+    # the redaction would leak the secret query verbatim into audit results.
+    head, sep, _rest = url.partition("?")
+    if not sep:
+        return url
+    return head + "?<redacted>"
 
 
 class NetGuardComponent:
@@ -189,7 +205,12 @@ class NetGuardComponent:
             url = extract_fetch_url(tool_args)
         if isinstance(url, str) and len(url) > MAX_URL_CHARS:
             return PermissionResult(
-                PermissionLevel.DENY, "net_guard:url_too_long", "URL exceeds 8192 characters"
+                PermissionLevel.DENY,
+                "net_guard:url_too_long",
+                "URL exceeds 8192 characters",
+                path_hits=[PathHit(path=_hit_path(url, None), action="fetch",
+                                   level=PermissionLevel.DENY,
+                                   rule="net_guard:url_too_long", source="net_guard")],
             )
         url = url.strip() if isinstance(url, str) else None
         if not url:
@@ -199,8 +220,17 @@ class NetGuardComponent:
         try:
             target = parse_url(url)
         except ValueError:
+            # An unparseable URL cannot be matched against rules reliably, so
+            # it fails closed to ASK instead of trusting the (often ALLOW)
+            # defaults. The engine's strictest-wins aggregation keeps DENY
+            # baselines from being downgraded by this ASK.
             return PermissionResult(
-                state.default, "net_guard:defaults", "Network URL invalid; using defaults"
+                PermissionLevel.ASK,
+                "net_guard:url_unparseable",
+                "Unparseable URL fails closed to ask",
+                path_hits=[PathHit(path=_hit_path(url, None), action="fetch",
+                                   level=PermissionLevel.ASK,
+                                   rule="net_guard:url_unparseable", source="net_guard")],
             )
         permission, matched = _check_rules(target, state)
         if tool_name == "network_connect":
@@ -214,4 +244,6 @@ class NetGuardComponent:
             matched,
             "Network policy result: " + permission.value,
             warnings=warnings,
+            path_hits=[PathHit(path=_hit_path(url, target.query), action="fetch",
+                               level=permission, rule=matched, source="net_guard")],
         )

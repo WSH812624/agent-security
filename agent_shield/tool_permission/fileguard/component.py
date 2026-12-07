@@ -19,16 +19,29 @@ from ..config_access import (
 from .file_guard import FileGuardChecker, build_file_guard_checker
 from .native_context import native_accesses
 from .immutable_control_plane import ImmutableControlPlaneGuard
-from .sensitive_paths import merge_builtin_sensitive_paths
+from .package_switch import package_rules_explicitly_enabled
+from .sensitive_paths import merge_builtin_sensitive_paths, package_sensitive_paths
 from ..models import PermissionResult
 from ..routing import CandidateKind, RouteContext
 
 
 def _permissions_for_file_guard(config: Mapping[str, Any]) -> dict[str, Any]:
-    """Merge top-level ``file_guard.paths`` with ``builtin.sensitive_paths``."""
+    """Merge top-level ``file_guard.paths`` with builtin sensitive-path floors.
+
+    The package floors (d2) are embedded in this package and merged here when
+    the host config explicitly turns ``package_builtin_rules`` on — hosts never
+    import shield internals to seed the section (Q1). A caller-supplied
+    ``builtin.sensitive_paths`` list is an override surface merged on top of
+    the package floors; an overlay can never widen a builtin path to allow.
+    """
 
     perms = dict(config)
     raw_paths = builtin_section(config).get("sensitive_paths")
+    if package_rules_explicitly_enabled(config.get("package_builtin_rules")):
+        raw_paths = [
+            *package_sensitive_paths(),
+            *(raw_paths if isinstance(raw_paths, list) else []),
+        ]
     return merge_builtin_sensitive_paths(
         perms,
         raw_paths,

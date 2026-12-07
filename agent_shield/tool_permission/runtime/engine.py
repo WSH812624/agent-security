@@ -11,6 +11,7 @@ from weakref import WeakSet
 
 from ..delguard.component import DeletionGuardComponent
 from ..engine import PermissionEngine as SDKEngine
+from ..engine import _parse_always_on_components
 from ..fileguard.component import _permissions_for_file_guard
 from ..fileguard.file_guard import build_file_guard_checker
 from ..fileguard.immutable_control_plane import (
@@ -154,7 +155,7 @@ class _RuntimeEngine(SDKEngine):
         return merged
 
     @staticmethod
-    def _expand(tool_name, tool_args, *, analyze=None):
+    def _expand(tool_name, tool_args, *, analyze=None, shell_tools=None):
         from .command_identity import bound_native_context
 
         if bound_native_context(tool_name, tool_args) is not None:
@@ -170,8 +171,8 @@ class _RuntimeEngine(SDKEngine):
                     ),
                     tool_args,
                 )
-            ], []
-        return SDKEngine._expand(tool_name, tool_args, analyze=analyze)
+            ], [], None
+        return SDKEngine._expand(tool_name, tool_args, analyze=analyze, shell_tools=shell_tools)
 
     def _analyze(self, tool_name, command, *, dialect, is_shell):
         from .command_identity import is_bound_native_command
@@ -215,6 +216,7 @@ class PermissionEngine:
         self._network = None
         self._dns = None
         self._engine = None
+        self._always_on = frozenset()
         self._read_decision = None
         self._uniform_native_reads = False
         self._network_decision = None
@@ -288,6 +290,7 @@ class PermissionEngine:
         self._dns.configure(dns_config)
         execution_policy["net_guard"] = deepcopy(network_config.get("net_guard", {}))
         self._engine = _RuntimeEngine(execution_policy)
+        self._always_on = frozenset(_parse_always_on_components(execution_policy.get("always_on_components")))
         # Each successful configuration owns its compiled rules and both LRUs.
         # An in-flight lookup on an old snapshot can only populate its old cache.
         self._read_decision = lru_cache(maxsize=512)(partial(_read_rule, self._files))
@@ -306,9 +309,10 @@ class PermissionEngine:
 
     @property
     def permission_checks_enabled(self):
-        return self.config.get("enabled", True) is not False and (
-            self._active is None or bool(self._active())
-        )
+        return self.config.get("enabled", True) is not False and self._policy_active()
+
+    def _policy_active(self):
+        return self._active is None or bool(self._active())
 
     def set_permission_checks_active(self, callback):
         with self._native_cache_lock:
@@ -316,9 +320,12 @@ class PermissionEngine:
             self._active = callback
 
     def check_file_accesses(self, accesses):
-        if not self.permission_checks_enabled:
-            return PermissionResult(PermissionLevel.ALLOW)
-        results = [self._immutable.evaluate_accesses(accesses)]
+        if self.permission_checks_enabled:
+            results = [self._immutable.evaluate_accesses(accesses)]
+        elif "file_guard" in self._always_on and self._policy_active():
+            results = []
+        else:
+            return _runtime_result(None)
         if self._files is not None:
             single_read = isinstance(accesses, (list, tuple)) and len(accesses) == 1
             path = str(accesses[0][0]) if single_read else ""
@@ -342,7 +349,7 @@ class PermissionEngine:
         return _runtime_result(_network_rule(self._dns, self._network, resource))
 
     async def check_permission(self, tool, args, *, file_accesses=None):
-        if not self.permission_checks_enabled:
+        if not self.permission_checks_enabled and not (self._always_on and self._policy_active()):
             return _runtime_result(None)
         from contextlib import nullcontext
 

@@ -13,9 +13,10 @@ from typing import Any
 from .component import PermissionComponent
 from .delguard.component import DeletionGuardComponent
 from .fileguard.component import FileGuardComponent, ImmutableControlPlaneComponent
+from .fileguard.tool_categories import shell_tools_from_config
 from .hostguard import HostGuardComponent
 from .meta_tools import META_TOOL_MAX_DEPTH, resolve_meta_tool_expansion
-from .models import PermissionLevel, PermissionResult, RiskLevel
+from .models import PermissionLevel, PermissionResult, PathHit, RiskLevel
 from .netguard import NetGuardComponent
 from .routing import (
     CandidateKind,
@@ -36,6 +37,7 @@ from .toolguard.destructive_warning import DestructiveWarningComponent
 from .toolguard.high_risk_command import HighRiskCommandComponent
 from .toolguard.injection import InjectionComponent
 from .toolguard.tiered import TieredPolicyComponent
+from .undetermined_guard import UndeterminedShellGuardComponent
 
 logger = logging.getLogger(__name__)
 
@@ -121,6 +123,7 @@ class PermissionEngine:
         self._enabled = True
         self._always_on_names: tuple[str, ...] = ()
         self._tiered: TieredPolicyComponent | None = None
+        self._shell_tools: frozenset[str] | None = None
         self._guard_actions = guard_actions_from_config({})
         self._install(config or {})
 
@@ -139,6 +142,7 @@ class PermissionEngine:
             DeletionGuardComponent(),
             ImmutableControlPlaneComponent(),
             NetGuardComponent(),
+            UndeterminedShellGuardComponent(),
         ]
         return tuple(components)
 
@@ -165,6 +169,8 @@ class PermissionEngine:
         self._tiered = tiered
         self._config = snapshot
         self._enabled = enabled
+        # d1: resolved ``categories.shell`` (falls back to the hardcoded set).
+        self._shell_tools = shell_tools_from_config(snapshot)
         self._always_on_names = _parse_always_on_components(
             snapshot.get("always_on_components")
         )
@@ -284,6 +290,52 @@ class PermissionEngine:
         result = await self._evaluate_expanded(tool_name, tool_args, depth=0)
         return result.permission, result.matched_rule
 
+    async def evaluate_tiered_policy_directly(
+        self,
+        tool_name: str,
+        tool_args: Mapping[str, Any],
+    ) -> tuple[PermissionLevel | None, str | None]:
+        """Return the raw tiered-layer ``(permission, matched_rule)`` of one call.
+
+        Raw policy query beside :meth:`evaluate_global_policy_directly`
+        (manager-level public semantics per the P4 planning ruling). Only the
+        tiered component's rule layer runs, mirroring the develop engine's
+        ``evaluate_tiered_policy``: no meta-tool expansion, no shell-structure
+        floor, and not short-circuited by the ``enabled`` switch (a raw query
+        reaches the component directly). No hit yields ``(None, None)``
+        instead of a synthesized level, so callers can tell "the rule layer
+        has no opinion" apart from an ASK.
+        """
+
+        self._validate_call(tool_name, tool_args)
+        tiered = self._tiered
+        if tiered is None:
+            return None, None
+        # M3 literal fast path first: develop settles the whole tiered layer
+        # with the literal verdict before any rule evaluation.
+        literal = tiered.match_literal_policy(tool_name, tool_args)
+        if literal is not None:
+            return literal.permission, literal.matched_rule
+        # Same candidate expansion as check_permission (original / unwrapped /
+        # subcommands) so the tiered-only view judges the identical candidate
+        # set; the collected structure verdicts are deliberately dropped —
+        # this query is the rule layer only, the structure floor must not vote.
+        candidates, _structure_verdicts, _summary = self._expand(
+            tool_name,
+            tool_args,
+            analyze=self._analyze,
+            shell_tools=self._shell_tools,
+        )
+        verdicts: list[PermissionResult] = []
+        for route, cand_args in candidates:
+            result = await tiered.evaluate(tool_name, cand_args, route=route)
+            if result is not None:
+                verdicts.append(result)
+        if not verdicts:
+            return None, None
+        merged = self._merge_results(verdicts)
+        return merged.permission, merged.matched_rule
+
     def evaluate_component(
         self,
         name: str,
@@ -355,7 +407,7 @@ class PermissionEngine:
     ) -> list[tuple[RouteContext, Mapping[str, Any]]]:
         """Expand one call into (route, args) candidates for permission views."""
 
-        candidates, _ = PermissionEngine._expand(tool_name, tool_args)
+        candidates, _verdicts, _summary = PermissionEngine._expand(tool_name, tool_args)
         return candidates
 
     def _analyze(
@@ -380,14 +432,24 @@ class PermissionEngine:
         tool_args: Mapping[str, Any],
         *,
         analyze: Any | None = None,
-    ) -> tuple[list[tuple[RouteContext, Mapping[str, Any]]], list[PermissionResult]]:
-        """Build candidates; optionally collect structure verdicts via ``analyze``."""
+        shell_tools: frozenset[str] | None = None,
+    ) -> tuple[
+        list[tuple[RouteContext, Mapping[str, Any]]],
+        list[PermissionResult],
+        Any | None,
+    ]:
+        """Build candidates; optionally collect structure verdicts via ``analyze``.
+
+        Returns ``(candidates, structure_verdicts, shell_summary)``; the
+        summary (b3) comes from the first analyzed outcome and is ``None``
+        for non-shell calls.
+        """
 
         dialect = resolve_dialect(tool_name, tool_args)
-        shell = dialect is not None or is_shell_tool(tool_name)
+        shell = dialect is not None or is_shell_tool(tool_name, shell_tools)
         if not shell:
             route = RouteContext(kind=CandidateKind.ORIGINAL, is_shell=False)
-            return [(route, tool_args)], []
+            return [(route, tool_args)], [], None
 
         dialect = dialect or CommandDialect.UNKNOWN
         original = _command_text(tool_args)
@@ -415,6 +477,7 @@ class PermissionEngine:
             )
 
         structure_verdicts: list[PermissionResult] = []
+        shell_summary: Any | None = None
         # tree-sitter per dialect: bash / pwsh / batch → leaves + structure verdict.
         if supports_ast_subcommand_split(dialect) and analyze is not None:
             seen_text: set[str] = set()
@@ -426,6 +489,8 @@ class PermissionEngine:
                     continue
                 seen_text.add(text)
                 outcome = analyze(tool_name, text, dialect=dialect, is_shell=True)
+                if shell_summary is None:
+                    shell_summary = outcome.summary
                 if outcome.verdict is not None:
                     structure_verdicts.append(outcome.verdict)
                 if text == canonical:
@@ -460,7 +525,7 @@ class PermissionEngine:
                         _with_command(tool_args, leaf),
                     )
                 )
-        return candidates, structure_verdicts
+        return candidates, structure_verdicts, shell_summary
 
     async def _evaluate(
         self,
@@ -472,10 +537,11 @@ class PermissionEngine:
         """Expand candidates, honour approval short-circuit, merge strictest."""
 
         active = self._components if components is None else components
-        candidates, structure_verdicts = self._expand(
+        candidates, structure_verdicts, shell_summary = self._expand(
             tool_name,
             tool_args,
             analyze=self._analyze,
+            shell_tools=self._shell_tools,
         )
         if components is not None:
             # always_on subset: only listed components vote; skip structure floor.
@@ -486,8 +552,18 @@ class PermissionEngine:
         ):
             tiered = None
 
+        # Literal fast path (M3): explicit allows and inherited denies are
+        # decided inside the tiered layer (develop parity: tiered settles the
+        # literal result before its own shell_guard floor is consulted), but
+        # the engine still runs the full component pipeline — file_guard /
+        # net_guard keep their strictest vote instead of being bypassed. Only
+        # the full evaluation runs the fast path.
+        literal: PermissionResult | None = None
+        if tiered is not None and components is None:
+            literal = tiered.match_literal_policy(tool_name, tool_args)
+
         # Whole-call short-circuit: original or unwrapped hits approval.
-        if tiered is not None:
+        if literal is None and tiered is not None:
             for route, cand_args in candidates:
                 if route.kind not in (CandidateKind.ORIGINAL, CandidateKind.UNWRAPPED):
                     continue
@@ -510,7 +586,11 @@ class PermissionEngine:
         for route, cand_args in candidates:
             last_route = route
             # Subcommand approval: that candidate alone is ALLOW (highest).
-            if tiered is not None and route.kind is CandidateKind.SUBCOMMAND:
+            if (
+                literal is None
+                and tiered is not None
+                and route.kind is CandidateKind.SUBCOMMAND
+            ):
                 approval = tiered.match_approval(tool_name, _command_text(cand_args))
                 if approval is not None:
                     candidate_verdicts.append(approval)
@@ -520,6 +600,11 @@ class PermissionEngine:
             subscribed: list[tuple[str, PermissionResult | None]] = []
             for component in active:
                 name = type(component).__name__
+                if component is tiered and literal is not None:
+                    # develop parity: the literal verdict replaced tiered's
+                    # whole evaluation, so the regular per-candidate pass
+                    # abstains instead of voting twice.
+                    continue
                 try:
                     result = await self._evaluate_component(
                         component, tool_name, cand_args, route
@@ -548,14 +633,26 @@ class PermissionEngine:
                     if not verdicts
                     else self._merge_results([disabled_allow, *verdicts])
                 )
-            else:
+            elif any(result.permission is not None for result in verdicts) or literal is None:
+                # With a literal verdict, candidates with no permission-bearing
+                # vote stay out of the merge instead of raising an ASK floor
+                # above it (warn-only verdicts carry no permission).
                 candidate_verdicts.append(self._merge_results(verdicts))
 
         for verdict in structure_verdicts:
             all_subscribed.append(("ShellStructure", verdict))
 
-        # Structure first so equal-rank ties keep structure labels (e.g. interpreter_sink).
-        merged = self._merge_results([*structure_verdicts, *candidate_verdicts])
+        if literal is not None:
+            # The literal verdict settled the tiered layer (develop ordering),
+            # so it leads the merge and the engine-level structure floor does
+            # not veto it; every engine component below still merges strictest.
+            all_subscribed.insert(0, (type(tiered).__name__, literal))
+            merged = self._merge_results([literal, *candidate_verdicts])
+        else:
+            # Structure first so equal-rank ties keep structure labels (e.g. interpreter_sink).
+            merged = self._merge_results([*structure_verdicts, *candidate_verdicts])
+        if shell_summary is not None and merged.shell_summary is None:
+            merged.shell_summary = shell_summary
         final_verdicts = [
             (name, result) for name, result in all_subscribed if result is not None
         ]
@@ -683,6 +780,32 @@ class PermissionEngine:
             key=PermissionEngine._risk_rank,
             default=RiskLevel.NONE,
         )
+        # b1: path hit detail — union deduplicated on path+action+level+rule.
+        path_hits: list[PathHit] = []
+        seen_hits: set[tuple[str, str, str, str]] = set()
+        for result in results:
+            for hit in result.path_hits:
+                key = (
+                    hit.path,
+                    hit.action,
+                    hit.level.value if hit.level is not None else "",
+                    hit.rule or "",
+                )
+                if key not in seen_hits:
+                    seen_hits.add(key)
+                    path_hits.append(hit)
+        # b2: undetermined markers — booleans or, first reason wins.
+        undetermined = any(result.undetermined for result in results)
+        undetermined_reason = next(
+            (result.undetermined_reason for result in results if result.undetermined_reason is not None),
+            None,
+        )
+        manual_approval_required = any(result.manual_approval_required for result in results)
+        # b3: shell summary — first non-None wins (not a union).
+        shell_summary = next(
+            (result.shell_summary for result in results if result.shell_summary is not None),
+            None,
+        )
 
         return PermissionResult(
             permission=(
@@ -696,6 +819,11 @@ class PermissionEngine:
             external_paths=external_paths,
             ask_accesses=ask_accesses,
             risk_level=risk_level,
+            path_hits=path_hits,
+            undetermined=undetermined,
+            undetermined_reason=undetermined_reason,
+            manual_approval_required=manual_approval_required,
+            shell_summary=shell_summary,
         )
 
     @staticmethod

@@ -20,7 +20,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from .models import PermissionLevel, PermissionResult
+from .models import PermissionLevel, PermissionResult, ShellSummary
 from .routing import CommandDialect, coerce_command_dialect, supports_ast_subcommand_split
 from .toolguard.shell_ast import (  # noqa: F401 — re-exported for monkeypatch
     ShellAstParseResult,
@@ -34,6 +34,11 @@ _STRICTNESS = {
     PermissionLevel.UNDETERMINED: 2,
     PermissionLevel.ALLOW: 3,
 }
+
+# Pipe operators used by the pipeline / sink analyses and summary flags.
+_PIPE_OPS = frozenset({"|", "|&"})
+_REDIRECT_INPUT_OPS = frozenset({"<", "<<"})
+_REDIRECT_OUTPUT_OPS = frozenset({">", ">>"})
 
 # Active structure analyses (guard_actions keys). Legacy keys still accepted.
 _GUARD_IDS = (
@@ -65,7 +70,6 @@ _PS_EXPR_SINKS = frozenset({
     "iex", "invoke-expression",
     "icm", "invoke-command",  # can take piped scriptblocks / remote exec
 })
-_PIPE_OPS = frozenset({"|", "|&"})
 _PS_CODE_FROM_ARG_FLAGS = frozenset({
     "-command", "-c", "-encodedcommand", "-ec", "-enc", "-e",
     "-file", "-f",
@@ -102,6 +106,46 @@ class ShellStructureOutcome:
 
     leaf_texts: tuple[str, ...]
     verdict: PermissionResult | None
+    # b3: shell structure summary attached when a verdict-producing parse ran.
+    summary: ShellSummary | None = None
+
+
+def _summary_flags(parse: ShellAstParseResult, command: str) -> tuple[str, ...]:
+    """Structure flags named after the develop ``ShellStructureFlags``."""
+    flags: list[str] = []
+    if parse.kind != "ok":
+        flags.append("parse_failed")
+    if any(op in _PIPE_OPS for _l, op, _r in parse.edges) or any(
+        op in _PIPE_OPS for sub in parse.subcommands for op in (sub.parent_operators or ())
+    ):
+        flags.append("has_pipeline")
+    redirect_ops: set[str] = set()
+    for sub in parse.subcommands:
+        for redirect in sub.redirects:
+            for op in redirect.split():
+                if op in _REDIRECT_INPUT_OPS or op in _REDIRECT_OUTPUT_OPS:
+                    redirect_ops.add(op)
+    if redirect_ops & _REDIRECT_INPUT_OPS:
+        flags.append("has_input_redirection")
+    if redirect_ops & _REDIRECT_OUTPUT_OPS:
+        flags.append("has_output_redirection")
+    if _has_heredoc_or_herestring(command):
+        flags.append("has_heredoc")
+    return tuple(flags)
+
+
+def _shell_summary(
+    parse: ShellAstParseResult,
+    command: str,
+    dialect: CommandDialect,
+) -> ShellSummary | None:
+    if parse.kind == "ok" and not parse.subcommands and not command:
+        return None
+    return ShellSummary(
+        dialect=dialect.value,
+        subcommands=tuple(sub.text for sub in parse.subcommands),
+        flags=_summary_flags(parse, command),
+    )
 
 
 def _level(value: object) -> PermissionLevel | None:
@@ -623,6 +667,7 @@ def analyze_shell_for_permission(
         return ShellStructureOutcome(leaf_texts=(), verdict=None)
 
     parse = parse_shell_for_permission(text, dialect=dialect)
+    summary = _shell_summary(parse, text, dialect) if want_verdict else None
     leaves = _leaf_texts(parse, text) if want_leaves else ()
     if not want_verdict:
         return ShellStructureOutcome(leaf_texts=leaves, verdict=None)
@@ -632,7 +677,7 @@ def analyze_shell_for_permission(
         hit = analyzer(text, parse, guard_actions)
         if hit is not None:
             hits.append(hit)
-    return ShellStructureOutcome(leaf_texts=leaves, verdict=_result_from_hits(hits))
+    return ShellStructureOutcome(leaf_texts=leaves, verdict=_result_from_hits(hits), summary=summary)
 
 
 __all__ = [

@@ -116,6 +116,43 @@ def _has_ambiguous_url_text(value: str) -> bool:
     return _AMBIGUOUS_URL.search(value) is not None
 
 
+def _remove_dot_segments(path: str) -> str:
+    """Remove ``.`` / ``..`` segments per RFC 3986 section 5.2.4.
+
+    The algorithm preserves empty segments, so ``/a//b`` stays as written;
+    whether repeated slashes fold into one is decided by the deny-only
+    folding in net_urls. ``/a/.`` and ``/a/b/..`` keep their trailing slash,
+    matching directory semantics on conforming servers.
+    """
+    output = ""
+    while path:
+        if path.startswith("../"):
+            path = path[3:]
+        elif path.startswith("./"):
+            path = path[2:]
+        elif path.startswith("/./"):
+            path = "/" + path[3:]
+        elif path == "/.":
+            path = "/"
+        elif path.startswith("/../"):
+            path = "/" + path[4:]
+            cut = output.rfind("/")
+            output = output[:cut] if cut >= 0 else ""
+        elif path == "/..":
+            path = "/"
+            cut = output.rfind("/")
+            output = output[:cut] if cut >= 0 else ""
+        elif path in (".", ".."):
+            path = ""
+        else:
+            end = path.find("/", 1) if path.startswith("/") else path.find("/")
+            if end == -1:
+                end = len(path)
+            output += path[:end]
+            path = path[end:]
+    return output
+
+
 def _normalize_component(value: str, *, path: bool) -> str:
     def escape(match: re.Match[str]) -> str:
         digits = match.group(1)
@@ -131,10 +168,10 @@ def _normalize_component(value: str, *, path: bool) -> str:
 
     if "%" in value:
         value = _PERCENT_ESCAPE.sub(escape, value)
-    # Clients disagree on removing raw/encoded dot segments and decoding path
-    # separators. Reject those inputs rather than guessing the executed path.
-    if path and any(segment in {".", ".."} for segment in value.split("/")):
-        raise ValueError("Ambiguous URL dot segment")
+    if path:
+        # Decoded unreserved escapes can expose dot segments, so both the rule
+        # and the request resolve them per RFC 3986 5.2.4 before matching.
+        value = _remove_dot_segments(value)
     if value.isascii():
         delete = _PATH_IDENTITY_DELETE if path else _QUERY_IDENTITY_DELETE
         if not value.encode("ascii").translate(None, delete):

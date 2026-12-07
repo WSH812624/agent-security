@@ -19,6 +19,17 @@ from .url_safety import MAX_URL_CHARS, UrlTarget, normalize_host, parse_url
 
 MAX_URL_RULES = 10_000
 _HOST_PORT = re.compile(r"(\[[^\]]+\]|[^:\[\]]+):([0-9]{1,5})")
+_FOLDED_SLASHES = re.compile(r"/{2,}")
+
+
+def _fold_repeated_slashes(path: str) -> str:
+    """Fold repeated slashes into one (``re.sub(r"/{2,}", "/", path)``).
+
+    Most servers treat ``//`` as ``/``, but not all do. Folding tightens a
+    deny match, so deny rules apply it on both sides; allow rules keep the
+    two paths distinct so a rule cannot grant a path the server may separate.
+    """
+    return _FOLDED_SLASHES.sub("/", path)
 
 
 def parse_action(value: object) -> PermissionLevel:
@@ -43,6 +54,8 @@ class NetUrlRule:
     path_glob: re.Pattern[str] | None
     query_glob: re.Pattern[str] | None
     port: int | None = None
+    deny_path: str | None = None
+    deny_path_glob: re.Pattern[str] | None = None
 
     def matches(self, target: UrlTarget) -> bool:
         if self.host_glob is not None:
@@ -56,12 +69,28 @@ class NetUrlRule:
             return True
         if (self.target.scheme, self.target.port) != (target.scheme, target.port):
             return False
-        if self.path_glob is not None:
-            path_matches = self.path_glob.fullmatch(target.path) is not None
-        elif self.target.has_query:
-            path_matches = target.path == self.target.path
+        # Folding ``//`` tightens a deny match but widens an allow match, so
+        # only deny rules treat repeated slashes as ``/``; the rule side is
+        # pre-folded at compile time (deny_path is set for deny rules only).
+        if self.deny_path is not None:
+            request_path = _fold_repeated_slashes(target.path)
+            path_glob = self.deny_path_glob
+            rule_path = self.deny_path
         else:
-            path_matches = target.path.startswith(self.target.path)
+            request_path = target.path
+            path_glob = self.path_glob
+            rule_path = self.target.path
+        if path_glob is not None:
+            path_matches = path_glob.fullmatch(request_path) is not None
+            # Folding is not monotonic for globs: ``/a/*/b`` matches ``/a//b``
+            # in its raw spelling but not once the request is folded, so deny
+            # globs also try the raw path to stay fail-closed.
+            if not path_matches and self.deny_path is not None:
+                path_matches = path_glob.fullmatch(target.path) is not None
+        elif self.target.has_query:
+            path_matches = request_path == rule_path
+        else:
+            path_matches = request_path.startswith(rule_path)
         if not path_matches or not self.target.has_query:
             return path_matches
         if self.query_glob is not None:
@@ -88,7 +117,16 @@ def compile_rule(pattern: str, action: PermissionLevel) -> NetUrlRule:
     query_glob = None
     if target is not None and ("*" in target.query or "?" in target.query):
         query_glob = compile_glob(target.query)
-    return NetUrlRule(pattern, action, host, host_glob, target, path_glob, query_glob, port)
+    deny_path = None
+    deny_path_glob = None
+    if action is PermissionLevel.DENY and target is not None:
+        deny_path = _fold_repeated_slashes(target.path)
+        if "*" in deny_path:
+            deny_path_glob = compile_glob(deny_path)
+    return NetUrlRule(
+        pattern, action, host, host_glob, target, path_glob, query_glob, port,
+        deny_path, deny_path_glob,
+    )
 
 
 def build_net_urls(urls: object, *, include_package: bool) -> tuple[NetUrlRule, ...]:

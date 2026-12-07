@@ -19,7 +19,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
-from ..models import PermissionLevel, PermissionResult
+from ..models import PermissionLevel, PermissionResult, PathHit
 from .glob_patterns import validated_glob_patterns
 from .path_extract import (
     ShellPathAnalysisLimitError,
@@ -75,7 +75,11 @@ class FileGuardPathRule:
         if self.ignore_case:
             pattern, path = pattern.lower(), path.lower()
         if self.match == "glob":
-            return _match_glob(pattern, path)
+            # Glob rules also match parent directories level by level, so a
+            # ``dir/*`` style rule reaches files at any depth below ``dir``
+            # (develop PathMatcher.match_path parity). Prefix behaviour is
+            # unchanged: a prefix rule already hits every child path.
+            return _match_glob_with_parents(pattern, path)
         prefix = pattern.rstrip("/")
         return path == prefix or path.startswith(prefix + "/")
 
@@ -596,6 +600,27 @@ def _match_glob(pattern: str, path_posix: str) -> bool:
         return False
 
 
+def _match_glob_with_parents(pattern: str, path_posix: str) -> bool:
+    """Glob match on the path itself, then on each parent directory level."""
+    if not pattern or not path_posix:
+        return False
+    if _match_glob(pattern, path_posix):
+        return True
+    try:
+        parents = Path(path_posix).parents
+    except (ValueError, OSError):
+        return False
+    for parent in parents:
+        parent_str = str(parent).replace("\\", "/")
+        if (
+            _match_glob(pattern, parent_str)
+            or _match_glob(pattern, parent_str + "/")
+            or _match_glob(pattern, parent_str + "/*")
+        ):
+            return True
+    return False
+
+
 def _level_for_action(rule: FileGuardPathRule, action: FileGuardAction) -> PermissionLevel:
     if action == "write":
         return rule.write
@@ -723,9 +748,16 @@ class FileGuardChecker:
         hit_external: list[str] = []
         ask_accesses: list[tuple[str, str]] = []
         matched_bits: list[str] = []
+        # b1: per-access detail. Recorded for every level so consumers can
+        # group by source + action; the all-ALLOW case still abstains (None).
+        source = "external" if self._effective.mode == "legacy" else "file_guard"
+        path_hits: list[PathHit] = []
         for p, action in accesses:
             level, rule_id = self._resolve_one(p, action)
             overall = tiered_strictest(overall, level)
+            path_hits.append(
+                PathHit(path=p.as_posix(), action=action, level=level, rule=rule_id, source=source)
+            )
             if level == PermissionLevel.ASK:
                 ask_accesses.append((p.as_posix(), action))
             if level != PermissionLevel.ALLOW:
@@ -758,6 +790,7 @@ class FileGuardChecker:
             matched_rule=matched,
             external_paths=hit_external or None,
             ask_accesses=ask_accesses,
+            path_hits=path_hits,
         )
 
     def collect_ask_accesses(
