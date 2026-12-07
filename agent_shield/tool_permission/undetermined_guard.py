@@ -93,7 +93,8 @@ class UndeterminedShellGuardComponent:
             return None
         return self._conservative_verdict(tool_name, tool_args)
 
-    def _undetermined(self, reason: str) -> PermissionResult:
+    @staticmethod
+    def _undetermined(reason: str) -> PermissionResult:
         return PermissionResult(
             permission=PermissionLevel.UNDETERMINED,
             matched_rule=_MATCHED_RULE,

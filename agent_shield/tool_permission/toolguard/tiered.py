@@ -518,8 +518,9 @@ class TieredPolicyComponent:
             labels.append(_rule_label("approval_overrides", rule))
         return labels
 
+    @staticmethod
     def _finalize_literal(
-        self, hits: list[tuple[PermissionLevel, str]], namespace: str,
+        hits: list[tuple[PermissionLevel, str]], namespace: str,
     ) -> tuple[PermissionLevel, str]:
         if any(level is PermissionLevel.DENY for level, _ in hits):
             labels = sorted({label for level, label in hits if level is PermissionLevel.DENY})
@@ -561,12 +562,9 @@ class TieredPolicyComponent:
         """Explicit evidence: an override / user allow rule bound to this call."""
         for override in self._approval_overrides:
             pattern = override.get("_pattern_raw")
-            if (
-                isinstance(pattern, str)
-                and pattern
-                and pattern_binds_command(pattern, call)
-                and self._literal_override_hits(tool_name, call.text, rules=[override])
-            ):
+            if not (isinstance(pattern, str) and pattern and pattern_binds_command(pattern, call)):
+                continue
+            if self._literal_override_hits(tool_name, call.text, rules=[override]):
                 return True
         if self._literal_param_hits(self._builtin_rules, "builtin", tool_name, call.text):
             return False

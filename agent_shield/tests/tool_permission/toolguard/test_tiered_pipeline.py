@@ -114,7 +114,6 @@ def test_benign_compound_no_longer_lifts_on_connectors() -> None:
 
 def test_parse_failed_asks_fail_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     from agent_shield.tool_permission import shell_structure
-    from agent_shield.tool_permission.toolguard import shell_ast
 
     def boom(_command: str, **_kwargs) -> ShellAstParseResult:
         return ShellAstParseResult(

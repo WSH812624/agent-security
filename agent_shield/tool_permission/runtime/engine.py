@@ -216,6 +216,7 @@ class PermissionEngine:
         self._network = None
         self._dns = None
         self._engine = None
+        self._always_on = frozenset()
         self._read_decision = None
         self._uniform_native_reads = False
         self._network_decision = None

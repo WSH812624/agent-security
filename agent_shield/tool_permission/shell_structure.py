@@ -119,13 +119,12 @@ def _summary_flags(parse: ShellAstParseResult, command: str) -> tuple[str, ...]:
         op in _PIPE_OPS for sub in parse.subcommands for op in (sub.parent_operators or ())
     ):
         flags.append("has_pipeline")
-    redirect_ops = {
-        op
-        for sub in parse.subcommands
-        for redirect in sub.redirects
-        for op in redirect.split()
-        if op in _REDIRECT_INPUT_OPS or op in _REDIRECT_OUTPUT_OPS
-    }
+    redirect_ops: set[str] = set()
+    for sub in parse.subcommands:
+        for redirect in sub.redirects:
+            for op in redirect.split():
+                if op in _REDIRECT_INPUT_OPS or op in _REDIRECT_OUTPUT_OPS:
+                    redirect_ops.add(op)
     if redirect_ops & _REDIRECT_INPUT_OPS:
         flags.append("has_input_redirection")
     if redirect_ops & _REDIRECT_OUTPUT_OPS:

@@ -2312,13 +2312,13 @@ def _search_file_entries(root: Path, pattern: str, exclude_patterns: list[str], 
     for directory in (*reversed(absolute.parents), absolute):
         try:
             metadata = directory.lstat()
-        except PermissionError:
+        except PermissionError as exc:
             if directory == absolute:
                 raise
             # A mounted root can be readable when a parent only allows
             # traversal. Require the exact canonical path in that case.
             if os.path.realpath(absolute, strict=True) != str(absolute):
-                raise NotADirectoryError(str(absolute))
+                raise NotADirectoryError(str(absolute)) from exc
             continue
         if not stat.S_ISDIR(metadata.st_mode) or _is_reparse(metadata):
             raise NotADirectoryError(str(directory))
