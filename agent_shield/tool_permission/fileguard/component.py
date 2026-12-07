@@ -13,6 +13,7 @@ from ..config_access import (
     builtin_section,
     runtime_immutable_roots,
     runtime_path,
+    runtime_skill_read_roots,
     runtime_trusted_dirs,
     runtime_workspace_root,
 )
@@ -76,6 +77,7 @@ class FileGuardComponent:
             workspace_root=workspace,
             trusted_dirs=trusted,
             agent_cwd=agent_cwd,
+            skill_read_roots=runtime_skill_read_roots(config),
         )
 
     def active(self) -> bool:

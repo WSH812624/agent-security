@@ -637,10 +637,36 @@ class FileGuardChecker:
         effective: EffectiveFileGuardConfig,
         permission_config: Mapping[str, Any] | None = None,
         agent_cwd: Path | None = None,
+        skill_read_roots: Sequence[str] = (),
     ):
         self._effective = effective
         self._permission_config = permission_config
         self._agent_cwd = agent_cwd
+        self._skill_roots = tuple(
+            root.rstrip("/\\") for root in skill_read_roots if root and root.strip()
+        )
+
+    def _under_skill_root(self, path: Path) -> bool:
+        """Reads under a listed root resolve first, so ``..``/symlink escapes stay judged.
+
+        Roots resolve per check (develop parity): a listed folder that is a
+        link is compared with its current target.
+        """
+        try:
+            resolved = path.resolve(strict=False).as_posix()
+        except (OSError, RuntimeError, ValueError):
+            return False
+        for raw in self._skill_roots:
+            try:
+                root = Path(raw).expanduser().resolve(strict=False).as_posix().rstrip("/")
+            except (OSError, RuntimeError, ValueError):
+                continue
+            # Develop sanity floor: skip junk roots like "/" or "C:".
+            if root.count("/") < 2:
+                continue
+            if resolved == root or resolved.startswith(root + "/"):
+                return True
+        return False
 
     @property
     def enabled(self) -> bool:
@@ -827,6 +853,20 @@ class FileGuardChecker:
             out.append(key)
         return out
 
+    def _skill_read_exemption_applies(
+        self,
+        path: Path,
+        action: FileGuardAction,
+        default_read_level: PermissionLevel,
+    ) -> bool:
+        """skill 读豁免：仅当动作为读、defaults.read 为 ASK 且路径落在 skill 根下时生效。"""
+        return bool(
+            action == "read"
+            and default_read_level is PermissionLevel.ASK
+            and self._skill_roots
+            and self._under_skill_root(path)
+        )
+
     def _resolve_one(
         self,
         path: Path,
@@ -862,8 +902,12 @@ class FileGuardChecker:
             level = min(candidates, key=lambda lv: _LEVEL_ORDER[lv])
             return level, rule_id
 
-        # 未命中 paths → defaults
+        # 未命中 paths → defaults；skill 读豁免只在这里生效——显式 prefix/glob
+        # 规则的答案保持原样，defaults 的 deny 也保留，仅免除 defaults 的提问
+        # （develop PathGuardExemptions 语义）。
         defaults = self._effective.defaults
+        if self._skill_read_exemption_applies(path, action, defaults.read):
+            return PermissionLevel.ALLOW, "file_guard:skill_read"
         if action == "write":
             return defaults.write, "file_guard:defaults"
         if action == "exec":
@@ -896,7 +940,11 @@ class FileGuardChecker:
             candidates = ([max(prefixes, key=lambda hit: hit[0])] if prefixes else []) + globs
             chosen = min(candidates, key=lambda hit: _LEVEL_ORDER[hit[1]])
             return chosen[1], f"file_guard:source:{source}:{chosen[2].match}:{chosen[2].path}"
+        # Only a defaults QUESTION (ASK) lifts; a defaults deny is kept.
         defaults = self._effective.defaults
+        default_read_level = getattr(defaults, "read", PermissionLevel.ASK)
+        if self._skill_read_exemption_applies(path, action, default_read_level):
+            return PermissionLevel.ALLOW, "file_guard:skill_read"
         return getattr(defaults, action), "file_guard:defaults"
 
 
@@ -938,6 +986,7 @@ def build_file_guard_checker(
     workspace_root: Path | None = None,
     trusted_dirs: Sequence[Path] | None = None,
     agent_cwd: Path | None = None,
+    skill_read_roots: Sequence[str] | None = None,
 ) -> FileGuardChecker | None:
     """编译配置；若路径层关闭则返回 ``None``。"""
     perms = permissions if isinstance(permissions, Mapping) else {}
@@ -950,7 +999,12 @@ def build_file_guard_checker(
     if not effective.enabled:
         return None
     effective = replace(effective, paths=(*effective.paths, *_DEV_NULL_ALLOW_RULES))
-    return FileGuardChecker(effective, permission_config=perms, agent_cwd=agent_cwd)
+    return FileGuardChecker(
+        effective,
+        permission_config=perms,
+        agent_cwd=agent_cwd,
+        skill_read_roots=skill_read_roots or (),
+    )
 
 
 _PATH_CLASS_TOOLS = frozenset({
