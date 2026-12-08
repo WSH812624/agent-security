@@ -1,11 +1,11 @@
 """openjiuwen-security 聚合包的动态打包配置。
 
-为什么有这个文件：pyproject.toml 的静态 packages 列表无法表达五个异构目录的
+为什么有这个文件：pyproject.toml 的静态 packages 列表无法表达六个异构目录的
 自动发现（agent_shield 是扁平布局，packages.find 拼不出 agent_shield.* 前缀），
 此前显式列 65 个包，新增子包忘了同步会静默缺包。这里改为构建时自动发现：
 
 - 新增子包（任意组件内部）：无需任何改动，自动进包；
-- 新增 foundation 组件：COMPONENTS 加一行映射，数据文件按需配 package_data；
+- 新增组件：COMPONENTS 加一行映射，数据文件按需配 package_data；
 - 成员若新增入口点（[project.scripts]）或数据文件声明（package-data），
   必须同步到根 pyproject 的 [project.scripts] / 本文件的 package_data，
   构建时 check_member_declarations_synced 会强制校验，漏同步直接构建失败。
@@ -26,6 +26,7 @@ COMPONENTS = {
     "security_mask": "foundation/security-mask/src/security_mask",
     "jiuwenbox": "jiuwenbox/src/jiuwenbox",      # src 布局
     "security_gateway": "security_gateway/src",  # src 目录即包（同其成员 pyproject 的 package-dir）
+    "security_skill_scan": "security_skill_scan/src",
 }
 
 # 与各成员 pyproject 的声明保持一致（只覆盖被聚合进 wheel 的组件；
@@ -35,6 +36,13 @@ package_data = {
     "agent_shield.tool_permission.runtime": ["defaults.yaml"],
     "agent_ssas": ["**/*.yaml"],
     "jiuwenbox": ["configs/*.yaml"],
+    "security_skill_scan": [
+        "configs/flow/*.yaml",
+        "configs/stages/*.yaml",
+        "configs/summary*.yaml",
+        "configs/llm/*.example.yaml",
+        "stages/prompts/*.txt",
+    ],
 }
 
 # 过滤包根里的非发布内容（按发现的包名 fnmatch），如 agent_shield/ 下的 tests、native

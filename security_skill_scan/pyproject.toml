@@ -73,6 +73,7 @@ security_skill_scan = [
 
 [tool.pytest.ini_options]
 minversion = "8.0"
+pythonpath = ["src"]
 addopts = ["-ra", "--strict-markers", "--strict-config", "--tb=short"]
 testpaths = ["tests"]
 asyncio_mode = "auto"
