@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import Any
 
 from security_skill_scan import Finding, ScanResult
+from security_skill_scan.core.logging import configure_logging
 from security_skill_scan.core.orchestrator import scan_package, scan_skill
 from security_skill_scan.core.types import TARGET_KIND_PACKAGE, TARGET_KIND_SKILL
 
@@ -239,6 +240,9 @@ async def _run(args: argparse.Namespace) -> ScanResult:
 def main(argv: Sequence[str] | None = None) -> int:
     """Console-script entry. See module docstring for usage and exit codes."""
     args = _build_parser().parse_args(argv)
+    # Keep stdout reserved for the scan payload (``--json`` is often parsed
+    # by CI).  Stage warnings/structured logs must go to stderr.
+    configure_logging()
     try:
         result = asyncio.run(_run(args))
     except KeyboardInterrupt:
