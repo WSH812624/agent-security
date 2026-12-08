@@ -140,7 +140,7 @@ def test_download_to_explicitly_denied_workspace_path_is_denied(tmp_path):
     (
         r'curl.exe -s -o "C:\outside\b.txt" file:///C:/Windows/win.ini',
         "powershell",
-        {(r"C:\outside\b.txt", "write"), (r"C:\Windows\win.ini", "read")},
+        {(r"C:\outside\b.txt", "write"), ("C:/Windows/win.ini", "read")},
     ),
     (
         "Invoke-WebRequest -Uri http://x -InFile ./secret.json -OutFile ./resp.json",
@@ -202,3 +202,40 @@ def test_download_extracts_exact_axes(tmp_path, command, shell_type, expected):
 ])
 def test_stdout_and_url_only_commands_do_not_invent_file_accesses(tmp_path, command, shell_type):
     assert paths.extract_shell_path_accesses(command, tmp_path, shell_type=shell_type) == []
+
+
+@pytest.mark.parametrize("command,shell_type", [
+    ("curl -o C://outside/b.txt http://x", "powershell"),
+    ("iwr http://x -OutFile C://outside/b.txt", "powershell"),
+    ("wget -O C://outside/b.txt http://x", "powershell"),
+])
+def test_windows_double_slash_drive_path_not_treated_as_remote_url(tmp_path, command, shell_type):
+    accesses = paths.extract_shell_path_accesses(command, tmp_path, shell_type=shell_type)
+    assert (_expected_extract_path("C://outside/b.txt", tmp_path), "write") in accesses
+
+
+@pytest.mark.parametrize("command,shell_type,expected_path", [
+    (r"Start-Process C:\outside\evil.exe", "powershell", r"C:\outside\evil.exe"),
+    (r"saps C:\outside\evil.exe", "powershell", r"C:\outside\evil.exe"),
+    (r'start "" "C:\outside\evil.bat"', "cmd", r"C:\outside\evil.bat"),
+    (r'start "My Title" C:\outside\evil.bat', "cmd", r"C:\outside\evil.bat"),
+    (r"Start-Process -WorkingDirectory C:\work C:\outside\evil.exe", "powershell", r"C:\outside\evil.exe"),
+])
+def test_start_process_positional_filepath_extracts_exec(tmp_path, command, shell_type, expected_path):
+    accesses = paths.extract_shell_path_accesses(command, tmp_path, shell_type=shell_type)
+    assert (_expected_extract_path(expected_path, tmp_path), "exec") in accesses
+
+
+def test_ps_launcher_regex_avoids_catastrophic_backtracking():
+    import time
+
+    from agent_shield.tool_permission.toolguard.command_canonicalize import (
+        canonicalize_shell_command_for_permission,
+    )
+
+    adversarial = "powershell " + " ".join(["-WindowStyle"] * 60)
+    start = time.monotonic()
+    result = canonicalize_shell_command_for_permission(adversarial)
+    elapsed = time.monotonic() - start
+    assert result == adversarial
+    assert elapsed < 0.2

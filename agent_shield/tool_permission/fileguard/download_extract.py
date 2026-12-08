@@ -27,7 +27,7 @@ from .command_sets import (
 FileAction = Literal["read", "write", "exec"]
 OperandResolver = Callable[[str, bool], Path | None]
 
-_URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+_URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]+://")
 _WIN_ABS_RE = re.compile(r"^[A-Za-z]:[\\/]")
 _WIN_DRIVE_URL_PATH_RE = re.compile(r"^/[A-Za-z]:[\\/]")
 _WIN_DRIVE_NETLOC_RE = re.compile(r"^[A-Za-z]:$")
@@ -36,6 +36,10 @@ _PS_WEB_CMDS = frozenset({
     "invoke-webrequest", "iwr", "invoke-restmethod", "irm",
 })
 _PROC_REDIRECT_CMDS = frozenset({"start-process", "saps", "start"})
+_PS_PROC_VALUE_FLAGS = frozenset({
+    "-argumentlist", "-args", "-workingdirectory", "-verb",
+    "-credential", "-windowstyle",
+})
 
 _CURL_WRITE_LONG = frozenset({
     "--output", "--dump-header", "--cookie-jar", "--trace", "--trace-ascii",
@@ -107,6 +111,8 @@ def _file_url_to_path_text(raw: str) -> str | None:
 def _is_remote_url(raw: str) -> bool:
     cleaned = _unquote(raw)
     if cleaned.lower().startswith("file://"):
+        return False
+    if _WIN_ABS_RE.match(cleaned):
         return False
     return bool(_URL_SCHEME_RE.match(cleaned))
 
@@ -211,13 +217,17 @@ def _extract_ps_web(
 
 
 def _extract_start_process(
+    cmd0: str,
     tokens: list[str],
     resolve_operand: OperandResolver,
 ) -> list[tuple[Path, FileAction]]:
     out: list[tuple[Path, FileAction]] = []
+    saw_filepath = False
+    positional_target: str | None = None
     idx = 1
     while idx < len(tokens):
-        flag, inline = _split_ps_flag(tokens[idx])
+        raw = tokens[idx]
+        flag, inline = _split_ps_flag(raw)
         if flag in PS_PROCESS_WRITE_FLAGS:
             val, idx = _consume_flag_value(tokens, idx, inline)
             _append_resolved(out, val, "write", resolve_operand)
@@ -225,10 +235,26 @@ def _extract_start_process(
             val, idx = _consume_flag_value(tokens, idx, inline)
             _append_resolved(out, val, "read", resolve_operand)
         elif flag in PS_PROCESS_EXEC_FLAGS:
+            saw_filepath = True
             val, idx = _consume_flag_value(tokens, idx, inline)
             _append_resolved(out, val, "exec", resolve_operand, bare=False)
-        else:
+        elif flag in _PS_PROC_VALUE_FLAGS:
+            _, idx = _consume_flag_value(tokens, idx, inline)
+        elif flag or _is_windows_flag(raw):
             idx += 1
+        else:
+            cleaned = _unquote(raw)
+            is_cmd_title = (
+                cmd0 == "start"
+                and positional_target is None
+                and raw.startswith(('"', "'"))
+                and (not cleaned or (resolve_operand(raw, False) is None))
+            )
+            if not is_cmd_title and positional_target is None and cleaned:
+                positional_target = raw
+            idx += 1
+    if not saw_filepath and positional_target is not None:
+        _append_resolved(out, positional_target, "exec", resolve_operand, bare=False)
     return out
 
 
@@ -551,7 +577,7 @@ def extract_download_or_process_accesses(
     if cmd0 in _PS_WEB_CMDS:
         return _extract_ps_web(tokens, resolve_operand)
     if cmd0 in _PROC_REDIRECT_CMDS:
-        return _extract_start_process(tokens, resolve_operand)
+        return _extract_start_process(cmd0, tokens, resolve_operand)
     if cmd0 == "start-bitstransfer":
         return _extract_bits_transfer(tokens, resolve_operand)
     if cmd0 == "curl":
