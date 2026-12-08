@@ -921,7 +921,28 @@ class FileGuardChecker:
         hits: dict[str, list[tuple[int, PermissionLevel, FileGuardPathRule]]] = {
             source: [] for source in self._effective.source_order
         }
+        # Rules synthesised outside the layer model (e.g. the discard-sink
+        # allow rules for /dev/null) and hand-written ``paths`` entries that
+        # carry no ``layer`` both end up with ``source == ""`` in composed
+        # mode.  They are evaluated as a lowest-priority pseudo-layer: a DENY
+        # joins the same "deny wins" pass as a real layer, ASK / ALLOW only
+        # apply when no layer matched.
+        #
+        # ``action in rule.explicit_axes`` is mandatory here, not an
+        # optimisation.  ``_compile_path_entry`` fills every axis the config
+        # did not mention with ``ASK``, so a ``paths`` entry carrying only
+        # ``read: allow`` has ``write=ASK`` / ``exec=ASK`` in the very same
+        # rule.  Those unmentioned axes are placeholders: feeding them in would
+        # turn a ``write`` DENY from ``defaults`` into an ASK, i.e. composed
+        # mode would end up more permissive than non-composed mode.  Verified
+        # against the production ``FileGuardChecker``: single-commit revision
+        # returned ASK where ``develop`` returns DENY.
+        unscoped: list[tuple[int, PermissionLevel, FileGuardPathRule]] = []
         for rule in self._effective.paths:
+            if not rule.source and action in rule.explicit_axes and rule.matches(path_posix):
+                length = len(rule.path.rstrip("/")) if rule.match == "prefix" else 0
+                unscoped.append((length, _level_for_action(rule, action), rule))
+                continue
             if rule.source not in hits or action not in rule.explicit_axes:
                 continue
             if rule.matches(path_posix):
@@ -932,6 +953,9 @@ class FileGuardChecker:
             for _length, level, rule in hits[source]:
                 if level == PermissionLevel.DENY:
                     return level, f"file_guard:source:{source}:{rule.match}:{rule.path}"
+        for _length, level, rule in unscoped:
+            if level == PermissionLevel.DENY:
+                return level, f"file_guard:unscoped:{rule.match}:{rule.path}"
         for source in self._effective.source_order:
             if not hits[source]:
                 continue
@@ -940,6 +964,20 @@ class FileGuardChecker:
             candidates = ([max(prefixes, key=lambda hit: hit[0])] if prefixes else []) + globs
             chosen = min(candidates, key=lambda hit: _LEVEL_ORDER[hit[1]])
             return chosen[1], f"file_guard:source:{source}:{chosen[2].match}:{chosen[2].path}"
+        if unscoped:
+            # Same shape as a layer: the longest prefix wins, then the strictest
+            # level among the remaining glob hits.  Every candidate sharing the
+            # longest prefix is kept so an ask cannot be outvoted by a sibling
+            # allow that merely happens to be appended later.
+            prefixes = [hit for hit in unscoped if hit[2].match == "prefix"]
+            globs = [hit for hit in unscoped if hit[2].match == "glob"]
+            if prefixes:
+                longest = max(hit[0] for hit in prefixes)
+                candidates = [hit for hit in prefixes if hit[0] == longest] + globs
+            else:
+                candidates = globs
+            chosen = min(candidates, key=lambda hit: _LEVEL_ORDER[hit[1]])
+            return chosen[1], f"file_guard:unscoped:{chosen[2].match}:{chosen[2].path}"
         # Only a defaults QUESTION (ASK) lifts; a defaults deny is kept.
         defaults = self._effective.defaults
         default_read_level = getattr(defaults, "read", PermissionLevel.ASK)
