@@ -103,6 +103,15 @@ def runtime_immutable_roots(config: Mapping[str, Any]) -> tuple[Path, ...]:
     return tuple(roots)
 
 
+def runtime_skill_read_roots(config: Mapping[str, Any]) -> tuple[str, ...]:
+    """Folders whose reads skip only the ``file_guard.defaults`` question."""
+    runtime = runtime_section(config)
+    raw = runtime.get("skill_read_roots", ())
+    if not isinstance(raw, (list, tuple)):
+        return ()
+    return tuple(str(item) for item in raw if isinstance(item, str) and item.strip())
+
+
 __all__ = [
     "builtin_section",
     "file_guard_section",
@@ -112,6 +121,7 @@ __all__ = [
     "runtime_path",
     "runtime_protected_pids",
     "runtime_section",
+    "runtime_skill_read_roots",
     "runtime_trusted_dirs",
     "runtime_workspace_root",
 ]

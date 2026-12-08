@@ -265,6 +265,7 @@ class PermissionEngine:
             _permissions_for_file_guard(self.config),
             workspace_root=self.workspace_root,
             trusted_dirs=self.trusted_dirs,
+            skill_read_roots=runtime.get("skill_read_roots"),
         )
         self._immutable = ImmutableControlPlaneGuard(
             [Path(p) for p in runtime.get("immutable_control_roots", [])],
