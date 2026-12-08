@@ -199,7 +199,11 @@ def _exit_code(result: ScanResult, fail_on: str | None) -> int:
     """Map overall risk level to a process exit code under ``--fail-on``.
 
     ``overall_risk_level == "none"`` is treated as safe regardless of threshold.
+    A failed scan is an aborted scan, so it returns exit code 2 before any
+    risk-threshold comparison.
     """
+    if result.status == "failed":
+        return 2
     if fail_on is None or result.overall_risk_level == "none":
         return 0
     threshold = _SEVERITY_ORDER.index(fail_on)
