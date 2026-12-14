@@ -8,14 +8,16 @@ from pathlib import Path
 
 import pytest
 
+from jiuwenbox.models.policy import CgroupPolicy
 from jiuwenbox.supervisor import cgroup
 
 
-def test_ensure_jiuwenbox_root_v2_tolerates_ebusy_on_subtree_control(
+def test_setup_v2_tolerates_ebusy_on_jiuwenbox_subtree_control(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(cgroup, "detect_backend", lambda: cgroup.CgroupBackend.V2)
     monkeypatch.setattr(cgroup, "_CGROUP_ROOT", tmp_path)
-    jiuwenbox_subtree = tmp_path / cgroup._JIUWENBOX_ROOT_NAME / "cgroup.subtree_control"
+    jiuwenbox_subtree = tmp_path / "jiuwenbox" / "cgroup.subtree_control"
     calls: list[Path] = []
 
     def fake_write(path: Path, content: str) -> None:
@@ -26,11 +28,14 @@ def test_ensure_jiuwenbox_root_v2_tolerates_ebusy_on_subtree_control(
 
     monkeypatch.setattr(cgroup, "_write_file", fake_write)
 
-    root = cgroup._ensure_jiuwenbox_root_v2()
+    handle = cgroup.setup("sb-ebusy", CgroupPolicy(pids_max=64))
 
-    assert root == tmp_path / cgroup._JIUWENBOX_ROOT_NAME
-    assert root.is_dir()
-    assert calls == [tmp_path / "cgroup.subtree_control", jiuwenbox_subtree]
+    expected_dir = tmp_path / "jiuwenbox" / "sb-ebusy"
+    assert handle.backend is cgroup.CgroupBackend.V2
+    assert handle.paths == [expected_dir]
+    assert expected_dir.is_dir()
+    assert calls[:2] == [tmp_path / "cgroup.subtree_control", jiuwenbox_subtree]
+    assert expected_dir / "pids.max" in calls
 
 
 @pytest.mark.parametrize(
@@ -41,11 +46,12 @@ def test_ensure_jiuwenbox_root_v2_tolerates_ebusy_on_subtree_control(
         OSError("missing errno"),
     ],
 )
-def test_ensure_jiuwenbox_root_v2_raises_on_non_ebusy_subtree_error(
+def test_setup_v2_raises_on_non_ebusy_subtree_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exc: OSError
 ) -> None:
+    monkeypatch.setattr(cgroup, "detect_backend", lambda: cgroup.CgroupBackend.V2)
     monkeypatch.setattr(cgroup, "_CGROUP_ROOT", tmp_path)
-    jiuwenbox_subtree = tmp_path / cgroup._JIUWENBOX_ROOT_NAME / "cgroup.subtree_control"
+    jiuwenbox_subtree = tmp_path / "jiuwenbox" / "cgroup.subtree_control"
 
     def fake_write(path: Path, content: str) -> None:
         del content
@@ -55,4 +61,4 @@ def test_ensure_jiuwenbox_root_v2_raises_on_non_ebusy_subtree_error(
     monkeypatch.setattr(cgroup, "_write_file", fake_write)
 
     with pytest.raises(cgroup.CgroupSetupError, match="failed to enable controllers"):
-        cgroup._ensure_jiuwenbox_root_v2()
+        cgroup.setup("sb-fail", CgroupPolicy(pids_max=64))
