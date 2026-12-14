@@ -15,6 +15,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from .config_access import builtin_section
 from .models import PermissionLevel
 from .netguard.builtin_rules import package_rules_enabled
 from .netguard.net_urls import build_net_urls
@@ -121,6 +122,7 @@ def _project_net_guard(config: Mapping[str, Any], projected: SandboxPolicyProjec
 
     rules = build_net_urls(
         section.get("urls", {}),
+        builtin_section(config).get("net_urls"),
         include_package=package_rules_enabled(config.get("package_builtin_rules")),
     )
     for rule in rules:

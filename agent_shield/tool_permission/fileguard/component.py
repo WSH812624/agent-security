@@ -17,43 +17,75 @@ from ..config_access import (
     runtime_trusted_dirs,
     runtime_workspace_root,
 )
-from .file_guard import FileGuardChecker, build_file_guard_checker
-from .native_context import native_accesses
-from .immutable_control_plane import ImmutableControlPlaneGuard
-from .package_switch import package_rules_explicitly_enabled
-from .sensitive_paths import merge_builtin_sensitive_paths, package_sensitive_paths
 from ..models import PermissionResult
 from ..routing import CandidateKind, RouteContext
+from .file_guard import FileGuardChecker, build_file_guard_checker
+from .immutable_control_plane import ImmutableControlPlaneGuard
+from .native_context import native_accesses
+from .package_switch import package_rules_enabled, package_rules_explicitly_enabled
+from .sensitive_paths import (
+    merge_builtin_sensitive_paths,
+    normalize_builtin_sensitive_paths,
+    package_sensitive_paths,
+)
 
 
-def _permissions_for_file_guard(config: Mapping[str, Any]) -> dict[str, Any]:
-    """Merge top-level ``file_guard.paths`` with builtin sensitive-path floors.
+def _permissions_for_file_guard(
+    config: Mapping[str, Any],
+    *,
+    builtin_replaces_package: bool = True,
+) -> dict[str, Any]:
+    """Merge top-level ``file_guard.paths`` with the effective builtin floors.
 
-    The package floors (d2) are embedded in this package and merged here when
-    the host config explicitly turns ``package_builtin_rules`` on — hosts never
-    import shield internals to seed the section (Q1). A caller-supplied
-    ``builtin.sensitive_paths`` list is an override surface merged on top of
-    the package floors; an overlay can never widen a builtin path to allow.
+    The effective builtin set is the upstream ``builtin.sensitive_paths``
+    channel when it carries usable entries — the embedded package floors (d2)
+    stay inert so a host that owns the data cannot be silently widened or
+    pinned by this package's copy. An empty or unusable upstream list falls
+    back to the package floors when the host explicitly turns
+    ``package_builtin_rules`` on. Merged paths can never widen a builtin path
+    to allow.
+
+    ``package_builtin_rules`` switches the package floors only: with the
+    switch off, upstream data the host explicitly supplied still applies
+    (replacement mode), while the legacy union mode keeps its old "no floors
+    at all" behaviour.
+
+    ``builtin_replaces_package=False`` keeps the legacy union (package floors
+    prepended) for consumers whose ``builtin`` section is this package's own
+    injected runtime profile (:mod:`...runtime.config`, marked by
+    ``_runtime_profile_builtin``), not upstream data. ``None`` on
+    :class:`FileGuardComponent` selects between the two from that marker.
     """
 
     perms = dict(config)
     raw_paths = builtin_section(config).get("sensitive_paths")
-    if package_rules_explicitly_enabled(config.get("package_builtin_rules")):
-        raw_paths = [
-            *package_sensitive_paths(),
-            *(raw_paths if isinstance(raw_paths, list) else []),
-        ]
-    return merge_builtin_sensitive_paths(
-        perms,
-        raw_paths,
-        package_builtin_rules=config.get("package_builtin_rules"),
-    )
+    host_paths = raw_paths if isinstance(raw_paths, list) else []
+    switch = config.get("package_builtin_rules")
+    if not package_rules_enabled(switch):
+        # The switch disables the package floors only. Upstream data the host
+        # explicitly supplied still applies in replacement mode; the legacy
+        # union mode keeps its old "no floors at all" behaviour.
+        raw_paths = host_paths if builtin_replaces_package else []
+    elif builtin_replaces_package and normalize_builtin_sensitive_paths(host_paths):
+        raw_paths = host_paths
+    elif package_rules_explicitly_enabled(switch):
+        raw_paths = [*package_sensitive_paths(), *host_paths]
+    else:
+        raw_paths = host_paths
+    return merge_builtin_sensitive_paths(perms, raw_paths)
 
 
 class FileGuardComponent:
     """Native / legacy file_guard path policy (Pipeline B)."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, builtin_replaces_package: bool | None = True) -> None:
+        """``True`` replaces the package floors with upstream data, ``False``
+        keeps the legacy union, ``None`` decides in :meth:`configure` from the
+        ``_runtime_profile_builtin`` marker that
+        :func:`...runtime.config.effective_runtime_config` sets when it injects
+        its own defaults.yaml catalog."""
+
+        self._builtin_replaces_package = builtin_replaces_package
         self._checker: FileGuardChecker | None = None
         self._read_deny_only = False
 
@@ -63,7 +95,16 @@ class FileGuardComponent:
         workspace = runtime_path(config, "workspace_root") or runtime_workspace_root(config)
         agent_cwd = runtime_path(config, "cwd")
         trusted = [Path(item) for item in runtime_trusted_dirs(config)]
-        perms = _permissions_for_file_guard(config)
+        replaces = self._builtin_replaces_package
+        if replaces is None:
+            # Runtime auto mode: injected defaults keep the legacy union; a
+            # host-composed builtin section takes the SDK replacement
+            # semantics so both engines agree on the same effective floors.
+            replaces = config.get("_runtime_profile_builtin") is not True
+        perms = _permissions_for_file_guard(
+            config,
+            builtin_replaces_package=replaces,
+        )
         section = perms.get("file_guard")
         self._read_deny_only = isinstance(section, Mapping) and section.get("read_deny_only") is True
         enabled = True

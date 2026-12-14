@@ -71,3 +71,15 @@ def test_fragment_copies_lists_to_linux_and_windows():
     fragment = projected.to_policy_fragment()
     assert fragment["network"]["egress"]["allowed_domains"] == ["pypi.org"]
     assert fragment["windows"]["network"]["egress"]["allowed_domains"] == ["pypi.org"]
+
+
+def test_upstream_builtin_urls_are_projected():
+    projected = project_sandbox_policy({
+        "net_guard": {"enabled": True, "urls": {}},
+        "builtin": {"net_urls": {"internal.example": "deny", "*.meta": "deny"}},
+        "package_builtin_rules": True,
+    })
+    # 上游通道替换包内集：上游 pattern 进沙箱黑名单，包内独有 pattern 不出现。
+    assert "internal.example" in projected.deny_domains
+    assert cidr(ipv4(127, 0, 0, 1), 32) not in projected.deny_ips
+    assert "metadata.google.internal" not in projected.deny_domains

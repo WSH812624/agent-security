@@ -83,3 +83,112 @@ def test_component_owns_package_switch_parsing(value):
         result.permission,
         result.matched_rule,
     )
+
+
+def test_upstream_builtin_urls_replace_the_package_set():
+    engine = PermissionEngine(
+        {
+            "tools": {"mcp_fetch_webpage": "allow"},
+            "builtin": {"net_urls": {"localhost": "deny", "internal.example": "deny"}},
+            "net_guard": {"enabled": True},
+        }
+    )
+    # Package-only patterns stay inert: the upstream set replaced them.
+    result = asyncio.run(
+        engine.check_permission("mcp_fetch_webpage", {"url": "https://127.0.0.1/"})
+    )
+    assert result.permission is PermissionLevel.ALLOW
+    # Upstream patterns are enforced.
+    result = asyncio.run(
+        engine.check_permission("mcp_fetch_webpage", {"url": "https://internal.example/"})
+    )
+    assert result.permission is PermissionLevel.DENY
+    assert result.matched_rule == "net_guard:url:internal.example"
+    result = asyncio.run(
+        engine.check_permission("mcp_fetch_webpage", {"url": "https://localhost/"})
+    )
+    assert result.permission is PermissionLevel.DENY
+
+
+def test_empty_upstream_urls_fall_back_to_the_package_set():
+    engine = PermissionEngine(
+        {
+            "tools": {"mcp_fetch_webpage": "allow"},
+            "builtin": {"net_urls": {}},
+            "net_guard": {"enabled": True},
+        }
+    )
+    result = asyncio.run(
+        engine.check_permission("mcp_fetch_webpage", {"url": "https://localhost/"})
+    )
+    assert result.permission is PermissionLevel.DENY
+    assert "localhost" in result.matched_rule
+
+
+def test_switch_off_keeps_the_upstream_url_channel():
+    # The switch governs the package floors only: upstream data the host
+    # explicitly supplied still applies, and the package fallback stays off.
+    engine = PermissionEngine(
+        {
+            "package_builtin_rules": False,
+            "tools": {"mcp_fetch_webpage": "allow"},
+            "builtin": {"net_urls": {"localhost": "deny"}},
+            "net_guard": {"enabled": True},
+        }
+    )
+    result = asyncio.run(
+        engine.check_permission("mcp_fetch_webpage", {"url": "https://localhost/"})
+    )
+    assert result.permission is PermissionLevel.DENY
+    # Without upstream data the switch-off disables the package floors too.
+    open_engine = PermissionEngine(
+        {
+            "package_builtin_rules": False,
+            "tools": {"mcp_fetch_webpage": "allow"},
+            "net_guard": {"enabled": True},
+        }
+    )
+    result = asyncio.run(
+        open_engine.check_permission("mcp_fetch_webpage", {"url": "https://localhost/"})
+    )
+    assert result.permission is PermissionLevel.ALLOW
+
+
+def test_host_urls_override_the_upstream_channel_on_identical_patterns():
+    # Documented engine contract: a host entry may override an identical
+    # builtin pattern's action (the runtime profile relaxes loopback floors
+    # exactly this way); independent patterns stay strict.
+    engine = PermissionEngine(
+        {
+            "tools": {"mcp_fetch_webpage": "allow"},
+            "builtin": {"net_urls": {"internal.example": "deny"}},
+            "net_guard": {"enabled": True, "urls": {"internal.example": "ask"}},
+        }
+    )
+    result = asyncio.run(
+        engine.check_permission("mcp_fetch_webpage", {"url": "https://internal.example/"})
+    )
+    assert result.permission is PermissionLevel.ASK
+    assert result.matched_rule == "net_guard:url:internal.example"
+
+
+def test_invalid_upstream_url_action_fails_closed():
+    with pytest.raises(ValueError):
+        PermissionEngine(
+            {
+                "tools": {"mcp_fetch_webpage": "allow"},
+                "builtin": {"net_urls": {"internal.example": "maybe"}},
+                "net_guard": {"enabled": True},
+            }
+        )
+
+
+def test_upstream_url_duplicate_after_trimming_fails_closed():
+    with pytest.raises(ValueError):
+        PermissionEngine(
+            {
+                "tools": {"mcp_fetch_webpage": "allow"},
+                "builtin": {"net_urls": {"internal.example": "deny", "internal.example ": "ask"}},
+                "net_guard": {"enabled": True},
+            }
+        )

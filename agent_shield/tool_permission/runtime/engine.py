@@ -12,7 +12,7 @@ from weakref import WeakSet
 from ..delguard.component import DeletionGuardComponent
 from ..engine import PermissionEngine as SDKEngine
 from ..engine import _parse_always_on_components
-from ..fileguard.component import _permissions_for_file_guard
+from ..fileguard.component import FileGuardComponent, _permissions_for_file_guard
 from ..fileguard.file_guard import build_file_guard_checker
 from ..fileguard.immutable_control_plane import (
     ImmutableControlPlaneGuard,
@@ -186,6 +186,10 @@ class _RuntimeEngine(SDKEngine):
         replacements = {
             TieredPolicyComponent: _NativeToolPolicy,
             DeletionGuardComponent: _NativeDeletionPolicy,
+            # Auto mode: configure() reads the runtime profile marker and picks
+            # union (injected defaults) or replacement (host-composed data),
+            # agreeing with self._files above and the plain SDK engine.
+            FileGuardComponent: lambda: FileGuardComponent(builtin_replaces_package=None),
         }
         return tuple(
             replacements[type(component)]() if type(component) in replacements else component
@@ -262,7 +266,14 @@ class PermissionEngine:
         # engine's own defaults untouched for all old callers.
         execution_policy.setdefault("shell_allowlist", None)
         self._files = build_file_guard_checker(
-            _permissions_for_file_guard(self.config),
+            # The marker set by effective_runtime_config tells whether the
+            # builtin section is this package's injected defaults.yaml (keep
+            # the legacy union with the package floors) or host-composed data
+            # (SDK replacement semantics, so both engines agree).
+            _permissions_for_file_guard(
+                self.config,
+                builtin_replaces_package=self.config.get("_runtime_profile_builtin") is not True,
+            ),
             workspace_root=self.workspace_root,
             trusted_dirs=self.trusted_dirs,
             skill_read_roots=runtime.get("skill_read_roots"),

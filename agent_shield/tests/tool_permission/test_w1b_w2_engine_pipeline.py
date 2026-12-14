@@ -324,8 +324,37 @@ def test_builtin_sensitive_paths_keep_the_original_floor() -> None:
                 result = _check(engine, "read_file", {"path": str(path)})
                 assert result.permission is PermissionLevel.DENY, path
             assert _check(engine, "read_file", {"path": str(notes)}).permission is not PermissionLevel.DENY
-        skipped = _check(disabled, "read_file", {"path": str(ssh_key)})
-        assert skipped.permission is not PermissionLevel.DENY
+        # With the switch off the package floors stay out, but the host-supplied
+        # builtin section is upstream data and still applies (decoupled).
+        kept = _check(disabled, "read_file", {"path": str(ssh_key)})
+        assert kept.permission is PermissionLevel.DENY
+        assert kept.matched_rule.startswith("file_guard")
+
+
+def test_partial_upstream_path_list_replaces_the_whole_package_floor() -> None:
+    """Upstream builtin.sensitive_paths is a complete-catalog contract.
+
+    Paths the host does not repeat are dropped, not silently re-added from
+    the package data.
+    """
+    with tempfile.TemporaryDirectory() as workspace:
+        secret = Path(workspace) / "secret.txt"
+        engine = PermissionEngine(_base(
+            package_builtin_rules=True,
+            file_guard={
+                "enabled": True,
+                "defaults": {"read": "allow", "write": "allow", "exec": "allow"},
+            },
+            runtime={"workspace_root": workspace},
+            builtin={"sensitive_paths": [
+                {"id": "only", "path": str(secret), "match": "glob", "action": "deny"},
+            ]},
+        ))
+        assert _check(engine, "read_file", {"path": str(secret)}).permission is PermissionLevel.DENY
+        # home_ssh from the package floors is not re-added (full replacement);
+        # an unmatched read falls back to ASK, never the floor's DENY.
+        home_ssh = Path.home() / ".ssh" / "id_rsa"
+        assert _check(engine, "read_file", {"path": str(home_ssh)}).permission is not PermissionLevel.DENY
 
 
 def test_package_floors_merge_without_host_seeding() -> None:

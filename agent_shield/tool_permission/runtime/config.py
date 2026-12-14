@@ -62,6 +62,11 @@ def effective_runtime_config(config):
                 paths.append({**entry, "path": (root / relative).as_posix()})
             paths = [{**entry, "ignore_case": True} for entry in paths]
         builtin["sensitive_paths"] = paths
+        # The builtin section now carries this package's injected defaults, not
+        # host-composed data. The marker tells the runtime engine to keep the
+        # legacy union with the package floors; an absent marker means the
+        # section is host data and takes the SDK replacement semantics.
+        result["_runtime_profile_builtin"] = True
     net = result.get("net_guard")
     if not isinstance(net, dict):
         net = {}
@@ -70,9 +75,13 @@ def effective_runtime_config(config):
     if not isinstance(urls, dict):
         urls = {}
         net["urls"] = urls
-    for key, action in defaults["net_urls"].items():
-        if action == "deny":
-            urls[key] = action
-        else:
-            urls.setdefault(key, action)
+    if "net_urls" not in builtin:
+        # Host-composed builtin.net_urls is authoritative upstream data; the
+        # profile must not re-assert its own floors (deny or loopback allow)
+        # through net_guard.urls, whose same-pattern overlay would win.
+        for key, action in defaults["net_urls"].items():
+            if action == "deny":
+                urls[key] = action
+            else:
+                urls.setdefault(key, action)
     return result
