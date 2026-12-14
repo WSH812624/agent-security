@@ -13,14 +13,15 @@ from types import MappingProxyType
 
 from ..config_access import builtin_section
 from ..models import PathHit, PermissionLevel, PermissionResult
-from ..routing import RouteContext, is_network_tool
+from ..routing import NETWORK_TOOLS, RouteContext, is_network_tool
 from .address_policy import ConnectionPolicy, build_connection_policy, connection_rejection_reason
 from .builtin_rules import package_rules_enabled
 from .net_urls import NetUrlRule, build_net_urls, parse_action
 from .tool_policy import NetworkToolPolicy, build_tool_policy
 from .url_safety import MAX_URL_CHARS, UrlTarget, has_secret_query, parse_url, rule_label
 
-_FETCH_TOOLS = frozenset({"mcp_fetch_webpage", "fetch_webpage", "web_fetch_webpage"})
+FETCH_TOOLS = frozenset({"fetch", "mcp_fetch_webpage", "fetch_webpage", "web_fetch_webpage"})
+_FETCH_TOOLS = FETCH_TOOLS
 _URL_ARG_KEYS = ("url", "uri", "href", "webpage", "page_url", "target_url")
 _RANK = {
     PermissionLevel.ALLOW: 0,
@@ -201,7 +202,7 @@ class NetGuardComponent:
         # Keep legacy whitespace normalization without broadening tool aliases.
         if isinstance(tool_name, str):
             tool_name = tool_name.strip()
-        if not state.enabled or tool_name not in _FETCH_TOOLS | {"network_connect"}:
+        if not state.enabled or tool_name not in NETWORK_TOOLS:
             return None
         if not isinstance(tool_args, Mapping):
             raise ValueError("Network tool arguments must be a mapping")
@@ -220,6 +221,8 @@ class NetGuardComponent:
             )
         url = url.strip() if isinstance(url, str) else None
         if not url:
+            if tool_name not in FETCH_TOOLS | {"network_connect"}:
+                return None
             return PermissionResult(
                 state.default, "net_guard:defaults", "Network URL absent; using defaults"
             )

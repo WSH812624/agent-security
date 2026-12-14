@@ -118,9 +118,6 @@ def test_tool_name_whitespace_cannot_skip_the_component(tool, padding):
 @pytest.mark.parametrize(
     "tool",
     (
-        "fetch",
-        "mcp_free_search",
-        "mcp_paid_search",
         "bash",
         "read_file",
         "custom_tool",
@@ -132,7 +129,7 @@ def test_tool_name_whitespace_cannot_skip_the_component(tool, padding):
 )
 def test_non_fetch_tools_do_not_get_fetch_url_policy(tool):
     engine, component = _mount(_config(default="deny"))
-    # Only exact fetch helpers inspect URL args; other network names get baseline only.
+    # Only canonical network tools inspect URL args; non-canonical aliases get baseline only.
     args = {"url": "file:///private", "resolved_addresses": [], "connect_address": "bad"}
     result = _check(engine, tool, args)
     assert component.calls == [(tool, args)]
@@ -143,6 +140,16 @@ def test_non_fetch_tools_do_not_get_fetch_url_policy(tool):
         assert component.results[0] is None
         assert result.permission is L.ASK
         assert result.matched_rule in (None, "tiered_policy:fallback(no_config)")
+
+
+@pytest.mark.parametrize("tool", ("fetch", "mcp_free_search", "mcp_paid_search"))
+def test_other_canonical_network_tools_enforce_url_policy_when_url_present(tool):
+    engine, component = _mount(_config("deny"))
+    args = {"url": "https://example.com/page"}
+    result = _check(engine, tool, args)
+    assert component.calls == [(tool, args)]
+    assert result.permission is L.DENY
+    assert result.matched_rule == "net_guard:url:example.com"
 
 
 @pytest.mark.parametrize("tool", _FETCH_TOOLS)

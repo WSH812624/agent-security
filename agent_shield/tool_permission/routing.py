@@ -82,7 +82,7 @@ _FILE_TOOLS = frozenset(
         "save_file_to_file_manager",
     }
 )
-_NETWORK_TOOLS = frozenset(
+NETWORK_TOOLS = frozenset(
     {
         "fetch",
         "mcp_fetch_webpage",
@@ -93,6 +93,7 @@ _NETWORK_TOOLS = frozenset(
         "network_connect",
     }
 )
+_NETWORK_TOOLS = NETWORK_TOOLS
 
 
 def _tool_basename(value: object) -> str:
@@ -249,6 +250,7 @@ def route_matches(route: RouteContext, interests: object) -> bool:
 __all__ = [
     "CandidateKind",
     "CommandDialect",
+    "NETWORK_TOOLS",
     "RouteContext",
     "RouteInterest",
     "SecurityTarget",

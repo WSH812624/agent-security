@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 
 from ..fileguard.outbound_paths import resolve_policy_path
 from ..fileguard.path_extract import extract_accesses_native
+from ..routing import NETWORK_TOOLS
 from .compat import (
     extract_fetch_url,
     get_cwd,
@@ -56,7 +57,7 @@ def merge_operation_grants(existing: list[dict] | None, additions: list[dict] | 
     return merged
 
 
-_FETCH_TOOLS = {"mcp_fetch_webpage", "fetch_webpage", "web_fetch_webpage"}
+_FETCH_TOOLS = NETWORK_TOOLS
 
 
 def _json(value: Any) -> str:
