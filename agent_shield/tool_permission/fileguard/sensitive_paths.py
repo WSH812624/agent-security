@@ -3,11 +3,12 @@
 """Merge builtin sensitive-path floors into ``file_guard.paths``.
 
 The path list used to be read from a package YAML file. It is now embedded
-Python data (d2): :func:`FileGuardComponent.configure` merges the package
-floors into ``file_guard.paths`` internally when the host config explicitly
-turns ``package_builtin_rules`` on — hosts never import shield internals to
-seed the section (Q1). A caller-supplied ``config["builtin"]["sensitive_paths"]``
-list stays an override surface and is merged on top of the package floors.
+Python data (d2). Composition lives in :func:`FileGuardComponent.configure`:
+a caller-supplied ``config["builtin"]["sensitive_paths"]`` list that carries
+usable entries **replaces** the package floors (dual-branch design — hosts
+that pass their own builtin data must not be silently pinned by this
+package's embedded copy); an empty or unusable list falls back to the
+package floors when the host explicitly turns ``package_builtin_rules`` on.
 Builtin ``action`` is copied onto read/write/exec; an overlay cannot widen a
 builtin path to allow.
 """
@@ -18,8 +19,6 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from .package_switch import package_rules_enabled
-
 logger = logging.getLogger(__name__)
 
 _HOME_PREFIX = "~/"
@@ -29,9 +28,10 @@ _AXIS_RANK = {"deny": 0, "ask": 1, "allow": 2}
 # Package default path floors (d2): the develop builtin_rules.yaml
 # ``sensitive_paths`` list embedded as Python data. FileGuardComponent merges
 # it into ``file_guard.paths`` when the host explicitly enables
-# ``package_builtin_rules``; a caller-supplied ``builtin.sensitive_paths``
-# section is an override surface merged on top of these floors.
-# Builtin actions can never be widened to allow by an overlay.
+# ``package_builtin_rules`` and no usable upstream section was supplied; a
+# caller-supplied ``builtin.sensitive_paths`` section that carries usable
+# entries **replaces** these floors wholesale. Builtin actions can never be
+# widened to allow by an overlay.
 _PACKAGE_SENSITIVE_PATHS: tuple[dict[str, Any], ...] = (
     {"id": "home_ssh", "path": "~/.ssh/**", "match": "glob", "severity": "CRITICAL", "action": "deny"},
     {"id": "any_ssh", "path": "**/.ssh/**", "match": "glob", "severity": "CRITICAL", "action": "deny"},
@@ -175,13 +175,14 @@ def _merge_paths(
 def merge_builtin_sensitive_paths(
     permissions: dict[str, Any],
     raw_paths: object,
-    *,
-    package_builtin_rules: object,
 ) -> dict[str, Any]:
-    """Merge builtin paths when package rules and file_guard are both on."""
+    """Merge the resolved builtin path floors into ``file_guard.paths``.
 
-    if not package_rules_enabled(package_builtin_rules):
-        return permissions
+    ``raw_paths`` is already resolved by the caller (upstream replacement,
+    package fallback, or the empty list); only ``file_guard.enabled`` gates
+    the merge. Merged paths can never widen a builtin path to allow.
+    """
+
     file_guard = permissions.get("file_guard")
     if not isinstance(file_guard, dict) or not file_guard.get("enabled"):
         return permissions

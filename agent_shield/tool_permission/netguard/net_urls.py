@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from fnmatch import translate
 
@@ -129,26 +129,76 @@ def compile_rule(pattern: str, action: PermissionLevel) -> NetUrlRule:
     )
 
 
-def build_net_urls(urls: object, *, include_package: bool) -> tuple[NetUrlRule, ...]:
-    """Overlay only identical pattern keys; independent matches stay strict."""
+def _iter_validated_rules(rules: Mapping) -> Iterator[tuple[str, object]]:
+    """Validate ``pattern -> action`` entries for both upstream and host channels.
+
+    Shared by the upstream ``builtin.net_urls`` mapping and host
+    ``net_guard.urls``: non-string or blank patterns, over-length patterns and
+    duplicates after trimming all raise ``ValueError``; patterns are yielded
+    stripped in order.
+    """
+
+    seen: set[str] = set()
+    for raw_pattern, value in rules.items():
+        if not isinstance(raw_pattern, str) or not raw_pattern.strip():
+            raise ValueError("Network pattern must be a string")
+        # Limits apply before and after trimming: padded oversize input is
+        # rejected outright, trimming cannot smuggle it past the limit.
+        if len(raw_pattern) > MAX_URL_CHARS:
+            raise ValueError("Invalid network pattern length")
+        pattern = raw_pattern.strip()
+        if len(pattern) > MAX_URL_CHARS:
+            raise ValueError("Invalid network pattern length")
+        if pattern in seen:
+            raise ValueError("Duplicate network pattern after trimming")
+        seen.add(pattern)
+        yield pattern, value
+
+
+def build_net_urls(
+    urls: object,
+    builtin_urls: object,
+    *,
+    include_package: bool,
+) -> tuple[NetUrlRule, ...]:
+    """Overlay only identical pattern keys; independent matches stay strict.
+
+    ``builtin_urls`` is the upstream ``builtin.net_urls`` channel: a non-empty
+    mapping **replaces** the embedded package URL set (dual-branch design — a
+    host that passes its own builtin data must not be pinned by this package's
+    copy) and applies regardless of ``include_package`` — the switch governs
+    the package floors only. An empty or absent upstream mapping falls back to
+    the package URLs when ``include_package`` is on; a non-mapping value is
+    treated the same (unusable upstream, package floors stay in force). The
+    asymmetry against the path channel is deliberate: URL floors are a small
+    fixed set where a wrong-typed section falls back protectively, while
+    entries inside a mapping are validated loudly (``ValueError``) — the path
+    channel instead drops invalid entries and keeps usable ones so one bad
+    entry cannot discard every host rule. Host ``net_guard.urls`` entries may
+    override an identical builtin pattern's action — a documented engine
+    contract the runtime profile relies on to relax the loopback floors via
+    its own defaults.yaml; independent patterns stay strict. User-facing
+    writes to builtin patterns are blocked at the jiuwenswarm control plane
+    instead.
+    """
     if not isinstance(urls, Mapping):
         raise ValueError("net_guard.urls must be a mapping")
     if len(urls) > MAX_URL_RULES:
         raise ValueError("Too many network URL rules")
-    merged = package_net_urls() if include_package else {}
-    supplied = set()
-    for raw_pattern, value in urls.items():
-        if not isinstance(raw_pattern, str):
-            raise ValueError("Network pattern must be a string")
-        if len(raw_pattern) > MAX_URL_CHARS:
-            raise ValueError("Invalid network pattern length")
-        pattern = raw_pattern.strip()
-        if not pattern or len(pattern) > MAX_URL_CHARS:
-            raise ValueError("Invalid network pattern length")
-        if pattern in supplied:
-            raise ValueError("Duplicate network pattern after trimming")
-        supplied.add(pattern)
+    defaults: dict[str, PermissionLevel] = {}
+    if isinstance(builtin_urls, Mapping) and builtin_urls:
+        defaults = {
+            pattern: parse_action(value)
+            for pattern, value in _iter_validated_rules(builtin_urls)
+        }
+    elif include_package:
+        defaults = {
+            pattern: parse_action(value)
+            for pattern, value in package_net_urls().items()
+        }
+    merged = dict(defaults)
+    for pattern, value in _iter_validated_rules(urls):
         merged[pattern] = parse_action(value)
     if len(merged) > MAX_URL_RULES:
         raise ValueError("Too many effective network URL rules")
-    return tuple(compile_rule(pattern, parse_action(action)) for pattern, action in merged.items())
+    return tuple(compile_rule(pattern, action) for pattern, action in merged.items())

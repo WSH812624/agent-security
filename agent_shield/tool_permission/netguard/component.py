@@ -11,7 +11,8 @@ from dataclasses import dataclass
 from itertools import chain
 from types import MappingProxyType
 
-from ..models import PermissionLevel, PermissionResult, PathHit
+from ..config_access import builtin_section
+from ..models import PathHit, PermissionLevel, PermissionResult
 from ..routing import RouteContext, is_network_tool
 from .address_policy import ConnectionPolicy, build_connection_policy, connection_rejection_reason
 from .builtin_rules import package_rules_enabled
@@ -114,7 +115,12 @@ class NetGuardComponent:
         default = parse_action(section.get("defaults", "allow"))
         connection = build_connection_policy(section.get("connection", {}))
         tool_policy = build_tool_policy(config)
-        rules = build_net_urls(section.get("urls", {}), include_package=include_package)
+        builtin_urls = builtin_section(config).get("net_urls")
+        rules = build_net_urls(
+            section.get("urls", {}),
+            builtin_urls,
+            include_package=include_package,
+        )
         exact: dict[str, list[NetUrlRule]] = {}
         prefixes: dict[str, list[NetUrlRule]] = {}
         suffixes: dict[str, list[NetUrlRule]] = {}

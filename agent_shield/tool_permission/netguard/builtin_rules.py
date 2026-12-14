@@ -2,8 +2,10 @@
 
 """Package URL rules; connection address restrictions live in address_policy.
 
-These four detectors retain the migrated defaults. Effective host policy can
-override an identical pattern's action; independent matching rules stay strict.
+These four detectors retain the migrated defaults. They are the fallback when
+the host does not pass ``builtin.net_urls``; a non-empty upstream mapping
+replaces this set, and host ``net_guard.urls`` entries can still override an
+identical pattern's action while independent matching rules stay strict.
 """
 
 from .iptext import ipv4

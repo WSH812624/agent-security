@@ -623,13 +623,21 @@ def test_package_sensitive_paths_embed_develop_yaml_floors() -> None:
     assert floors["home_ssh"]["read"] == "deny"
     assert floors["home_aws"]["read"] == "ask"
 
-    # Switch on + caller section: the caller list merges on top of the floors.
+    # Switch on + upstream section: a usable caller list REPLACES the package
+    # floors (dual-branch design) — only the upstream entry is enforced.
     merged = _permissions_for_file_guard({
         "package_builtin_rules": True,
         "builtin": {"sensitive_paths": [{"id": "only", "path": "~/.ssh/**", "action": "deny"}]},
         "file_guard": {"enabled": True, "paths": []},
     })
-    assert [item["id"] for item in merged["file_guard"]["paths"]].count("only") == 1
+    assert [item["id"] for item in merged["file_guard"]["paths"]] == ["only"]
+
+    # Empty upstream list: falls back to the package floors (fail-safe).
+    merged = _permissions_for_file_guard({
+        "package_builtin_rules": True,
+        "builtin": {"sensitive_paths": []},
+        "file_guard": {"enabled": True, "paths": []},
+    })
     assert len(merged["file_guard"]["paths"]) == 18
 
     # Caller-supplied section still merges without the switch (locked behaviour).
@@ -638,6 +646,50 @@ def test_package_sensitive_paths_embed_develop_yaml_floors() -> None:
         "file_guard": {"enabled": True},
     })
     assert len(merged["file_guard"]["paths"]) == 1
+
+
+def test_runtime_union_mode_keeps_package_floors_alongside_injected_defaults() -> None:
+    """DLL runtime 注入的 defaults.yaml 不是上游数据：并集模式保留包内底线。"""
+    from agent_shield.tool_permission.fileguard.component import _permissions_for_file_guard
+
+    merged = _permissions_for_file_guard(
+        {
+            "package_builtin_rules": True,
+            "builtin": {"sensitive_paths": [
+                {"id": "rt", "path": "**/rt-only/**", "match": "glob", "action": "deny"},
+            ]},
+            "file_guard": {"enabled": True, "paths": []},
+        },
+        builtin_replaces_package=False,
+    )
+    floors = {item["id"]: item for item in merged["file_guard"]["paths"]}
+    assert "rt" in floors
+    assert floors["any_pem"]["path"] == "**/*.pem"
+    assert len(floors) == 19
+
+
+def test_switch_off_keeps_the_upstream_path_channel() -> None:
+    from agent_shield.tool_permission.fileguard.component import _permissions_for_file_guard
+
+    # The switch governs the package floors only: upstream data the host
+    # explicitly supplied still applies.
+    merged = _permissions_for_file_guard({
+        "package_builtin_rules": False,
+        "builtin": {"sensitive_paths": [{"id": "only", "path": "~/.ssh/**", "action": "deny"}]},
+        "file_guard": {"enabled": True, "paths": []},
+    })
+    assert [item["id"] for item in merged["file_guard"]["paths"]] == ["only"]
+
+
+def test_unusable_upstream_paths_fall_back_to_the_package_floors() -> None:
+    from agent_shield.tool_permission.fileguard.component import _permissions_for_file_guard
+
+    merged = _permissions_for_file_guard({
+        "package_builtin_rules": True,
+        "builtin": {"sensitive_paths": [{"id": "bad", "path": "~/.ssh/**", "action": "bogus"}]},
+        "file_guard": {"enabled": True, "paths": []},
+    })
+    assert len(merged["file_guard"]["paths"]) == 18
 
 
 def test_interpreter_sink_label_is_kept_when_already_ask(monkeypatch: pytest.MonkeyPatch) -> None:

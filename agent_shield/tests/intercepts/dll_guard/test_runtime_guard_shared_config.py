@@ -1,6 +1,7 @@
 # Copyright (c) Huawei Technologies Co., Ltd. 2026. All rights reserved.
 """New native profile does not alter the legacy policy contract."""
 
+import asyncio
 import os
 from unittest.mock import AsyncMock, Mock
 
@@ -41,6 +42,71 @@ def test_loopback_profile_and_private_catalog_are_opt_in(tmp_path):
         {**config, "net_guard": {"enabled": True, "urls": {"localhost": "deny"}}}
     )
     assert explicit.check_network_access("localhost").is_denied
+
+
+def test_runtime_file_floors_agree_between_both_paths(tmp_path):
+    """SDK 组件链与原生 _files 两条路径对同一 floors 集判决一致（union 语义）。"""
+    config = {
+        "package_builtin_rules": True,
+        "file_guard": {"enabled": True, "defaults": {"read": "allow"}},
+    }
+    runtime = PermissionEngine(config, workspace_root=tmp_path)
+    pem = tmp_path / "cert.pem"
+    pem.write_text("key")
+    # Native accesses path: union floors include the package **/*.pem deny.
+    assert runtime.check_file_accesses([(pem, "read")]).is_denied
+    # SDK tool-argument extraction path must agree (same floors, not the
+    # narrower defaults.yaml-only set).
+    result = asyncio.run(runtime.check_permission("read_file", {"path": str(pem)}))
+    assert result.permission is PermissionLevel.DENY
+
+
+def test_runtime_host_composed_builtin_paths_replace_package_floors(tmp_path):
+    """宿主自带的 builtin.sensitive_paths 走 SDK 同款替换语义，注入 defaults 才并集。"""
+    secret = tmp_path / "secret.txt"
+    secret.write_text("x")
+    pem = tmp_path / "cert.pem"
+    pem.write_text("key")
+    config = {
+        "package_builtin_rules": True,
+        "file_guard": {"enabled": True, "defaults": {"read": "allow"}},
+        "builtin": {
+            "sensitive_paths": [
+                {"id": "host_secret", "path": str(secret), "match": "glob", "action": "deny"},
+            ],
+        },
+    }
+    runtime = PermissionEngine(config, workspace_root=tmp_path)
+    # Host data applies on both paths ...
+    assert runtime.check_file_accesses([(secret, "read")]).is_denied
+    result = asyncio.run(runtime.check_permission("read_file", {"path": str(secret)}))
+    assert result.permission is PermissionLevel.DENY
+    # ... and the package **/*.pem floor is gone (replacement, not union):
+    # defaults.yaml was not injected because the section is host-composed.
+    assert not runtime.check_file_accesses([(pem, "read")]).is_denied
+
+
+def test_runtime_host_builtin_net_urls_are_not_overwritten(tmp_path):
+    """宿主自带的 builtin.net_urls 是权威上游数据，profile 的 floors 不回写。"""
+    config = {
+        "net_guard": {"enabled": True, "defaults": "deny"},
+        "builtin": {
+            "net_urls": {
+                _AWS_METADATA_V4: "allow",
+                "metadata.google.internal": "deny",
+                "localhost": "deny",
+            },
+        },
+    }
+    runtime = PermissionEngine(config, workspace_root=tmp_path)
+    # The profile's own deny floors must not come back through net_guard.urls.
+    assert runtime.check_network_access(_AWS_METADATA_V4).is_allowed
+    assert runtime.check_network_access("metadata.google.internal").is_denied
+    # The profile's loopback allow must not override the upstream deny either.
+    assert runtime.check_network_access("localhost").is_denied
+    # 127.0.0.1 is absent upstream: no profile allow is re-added, so the
+    # net_guard.defaults deny stands.
+    assert runtime.check_network_access("127.0.0.1").is_denied
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows runtime profile")
@@ -87,6 +153,7 @@ def test_windows_sensitive_profile(tmp_path, monkeypatch):
     assert engine.check_file_accesses([(tmp_path / ".GIT-CREDENTIALS", "read")]).is_denied
 
 
+_AWS_METADATA_V4 = ".".join(("169", "254", "169", "254"))
 _METADATA_V4 = ".".join(("100", "100", "100", "200"))
 _METADATA_V6 = ":".join(("fd00", "ec2:", "254"))
 _NEIGHBOR_V4 = ".".join(("100", "100", "100", "201"))
