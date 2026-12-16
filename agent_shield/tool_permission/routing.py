@@ -102,6 +102,11 @@ def _tool_basename(value: object) -> str:
     return os.path.basename(value.strip().replace("\\", "/")).lower()
 
 
+def canonical_tool_name(value: object) -> str:
+    """Return the lowercased basename used to match canonical tool sets."""
+    return _tool_basename(value)
+
+
 def _dialect_from_args(tool_args: Mapping[str, Any]) -> CommandDialect | None:
     for key in ("shell", "shell_type", "executable", "interpreter"):
         value = _tool_basename(tool_args.get(key))
@@ -254,6 +259,7 @@ __all__ = [
     "RouteContext",
     "RouteInterest",
     "SecurityTarget",
+    "canonical_tool_name",
     "is_file_tool",
     "is_network_tool",
     "is_shell_tool",

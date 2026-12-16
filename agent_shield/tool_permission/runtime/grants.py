@@ -57,7 +57,7 @@ def merge_operation_grants(existing: list[dict] | None, additions: list[dict] | 
     return merged
 
 
-_FETCH_TOOLS = NETWORK_TOOLS
+_URL_SUBJECT_TOOLS = NETWORK_TOOLS - {"network_connect"}
 
 
 def _json(value: Any) -> str:
@@ -166,7 +166,7 @@ def operation_subject(
             if identity:
                 subject["command_identity"] = identity
         return subject
-    if tool in _FETCH_TOOLS:
+    if tool in _URL_SUBJECT_TOOLS:
         url = extract_fetch_url(args)
         if url:
             return {"kind": "url", "url": url}

@@ -9,6 +9,7 @@ import pytest
 
 from agent_shield.tool_permission import PermissionLevel
 from agent_shield.tool_permission.netguard.component import FETCH_TOOLS, NetGuardComponent
+from agent_shield.tool_permission.netguard.iptext import ipv4
 from agent_shield.tool_permission.routing import NETWORK_TOOLS
 from agent_shield.tool_permission.runtime.grants import operation_subject
 
@@ -32,11 +33,23 @@ def test_fetch_tools_are_subset_of_canonical_network_tools() -> None:
 @pytest.mark.parametrize("tool", sorted(NETWORK_TOOLS - {"network_connect"}))
 def test_all_network_tools_deny_metadata_url(tool: str) -> None:
     comp = _configured_component()
-    url = "http://169.254.169.254/latest/meta-data/"
+    metadata_ip = ipv4(169, 254, 169, 254)
+    url = f"http://{metadata_ip}/latest/meta-data/"
     result = asyncio.run(comp.evaluate(tool, {"url": url}))
     assert result is not None
     assert result.permission is PermissionLevel.DENY
-    assert "169.254.169.254" in (result.matched_rule or "")
+    assert metadata_ip in (result.matched_rule or "")
+
+
+@pytest.mark.parametrize("tool", ("FETCH", "FETCH_WEBPAGE", "/fetch_webpage", "MCP_FREE_SEARCH"))
+def test_canonicalized_network_tool_names_enforce_url_policy(tool: str) -> None:
+    comp = _configured_component()
+    metadata_ip = ipv4(169, 254, 169, 254)
+    url = f"http://{metadata_ip}/latest/meta-data/"
+    result = asyncio.run(comp.evaluate(tool, {"url": url}))
+    assert result is not None
+    assert result.permission is PermissionLevel.DENY
+    assert metadata_ip in (result.matched_rule or "")
 
 
 @pytest.mark.parametrize("tool", ("mcp_free_search", "mcp_paid_search"))
@@ -62,3 +75,14 @@ def test_operation_subject_extracts_url_for_all_canonical_network_tools(tool: st
     url = "https://example.com/resource"
     subject = operation_subject(tool, {"url": url}, {})
     assert subject == {"kind": "url", "url": url}
+
+
+def test_operation_subject_preserves_full_arguments_for_network_connect() -> None:
+    addr = ipv4(8, 8, 8, 8)
+    args = {
+        "url": "https://example.com/resource",
+        "resolved_addresses": [addr],
+        "connect_address": addr,
+    }
+    subject = operation_subject("network_connect", args, {})
+    assert subject == {"kind": "arguments", "arguments": args}
