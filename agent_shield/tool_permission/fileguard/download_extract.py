@@ -47,9 +47,9 @@ _CURL_WRITE_LONG = frozenset({
 _CURL_WRITE_SHORT = frozenset({"-o", "-D", "-c"})
 _CURL_READ_FLAGS = frozenset({"-T", "--upload-file", "-K", "--config"})
 _CURL_DATA_FLAGS = frozenset({
-    "-d", "--data", "--data-ascii", "--data-binary", "--data-raw",
-    "--data-urlencode",
+    "-d", "--data", "--data-ascii", "--data-binary", "--data-urlencode",
 })
+_CURL_LITERAL_DATA_FLAGS = frozenset({"--data-raw"})
 _CURL_BOOL_SHORT = frozenset("sSLkfiIvgNJO#46q")
 
 _WGET_WRITE_FLAGS = frozenset({
@@ -117,9 +117,10 @@ def _is_remote_url(raw: str) -> bool:
     return bool(_URL_SCHEME_RE.match(cleaned))
 
 
-def _url_filename(url: str) -> str | None:
+def _url_filename(url: str, *, decode: bool = True) -> str | None:
     parsed = urlparse(_unquote(url))
-    name = unquote(parsed.path or "").rstrip("/").rsplit("/", 1)[-1]
+    raw_path = unquote(parsed.path or "") if decode else (parsed.path or "")
+    name = raw_path.rstrip("/").rsplit("/", 1)[-1]
     return name or None
 
 
@@ -185,8 +186,12 @@ def _resolve_in_dir(
     name: str | None,
     target_dir: Path | None,
     resolve_operand: OperandResolver,
+    *,
+    literal_name: bool = False,
 ) -> Path | None:
     if name:
+        if literal_name and target_dir is not None:
+            return (target_dir / name).resolve()
         candidate = str(target_dir / name) if target_dir is not None else name
         return resolve_operand(candidate, True)
     return target_dir
@@ -342,6 +347,9 @@ def _step_curl_option(
         val, next_idx = _consume_flag_value(tokens, idx, inline)
         _append_resolved(state.out, val, "read", resolve_operand)
         return next_idx
+    if opt in _CURL_LITERAL_DATA_FLAGS:
+        _, next_idx = _consume_flag_value(tokens, idx, inline)
+        return next_idx
     if opt in _CURL_DATA_FLAGS:
         val, next_idx = _consume_flag_value(tokens, idx, inline)
         cleaned = _unquote(val) if val is not None else ""
@@ -371,7 +379,12 @@ def _finalize_curl_outputs(
     if state.remote_name and not state.explicit_outputs:
         if state.urls:
             for url in state.urls:
-                path = _resolve_in_dir(_url_filename(url), target_dir, resolve_operand)
+                path = _resolve_in_dir(
+                    _url_filename(url, decode=False),
+                    target_dir,
+                    resolve_operand,
+                    literal_name=True,
+                )
                 if path is not None:
                     state.out.append((path, "write"))
         elif target_dir is not None:

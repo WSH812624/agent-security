@@ -239,3 +239,24 @@ def test_ps_launcher_regex_avoids_catastrophic_backtracking():
     elapsed = time.monotonic() - start
     assert result == adversarial
     assert elapsed < 0.2
+
+
+def test_curl_remote_name_preserves_percent_encoded_literal_filename(tmp_path):
+    """curl -O writes the raw URL tail without percent-decoding or re-tokenizing."""
+    accesses = paths.extract_shell_path_accesses(
+        "curl -O https://example.com/files/report%20v1.txt",
+        tmp_path,
+        shell_type="bash",
+    )
+    assert accesses == [((tmp_path / "report%20v1.txt").resolve(), "write")]
+
+
+@pytest.mark.parametrize("command", [
+    "curl --data-raw @/etc/passwd https://example.com/api",
+    "curl --data-raw=@secret.json https://example.com/api",
+    "curl -X POST --data-raw '@literal_body' https://example.com/api",
+])
+def test_curl_data_raw_literal_at_body_does_not_register_file_read(tmp_path, command):
+    """curl --data-raw sends literal content; leading '@' must not register a local read."""
+    accesses = paths.extract_shell_path_accesses(command, tmp_path, shell_type="bash")
+    assert accesses == []
