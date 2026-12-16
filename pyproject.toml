@@ -114,6 +114,7 @@ package = false
 
 [tool.uv.sources]
 agent-security-dll = { workspace = true }
+agent-shield = { workspace = true }
 security-skill-scan = { path = "security_skill_scan", editable = true }
 
 [tool.uv.workspace]

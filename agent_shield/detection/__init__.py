@@ -36,6 +36,12 @@ from .backends import (
     LocalModelBackendConfig,
 )
 
+# Tool Return Injection Backend (five-step engine port)
+from .tool_return_injection import (
+    ToolReturnInjectionBackend,
+    ToolReturnInjectionConfig,
+)
+
 __all__ = [
     # Enumerations
     "RiskLevel",
@@ -59,4 +65,7 @@ __all__ = [
     "APIModelBackendConfig",
     "LocalModelBackend",
     "LocalModelBackendConfig",
+    # Tool Return Injection Backend
+    "ToolReturnInjectionBackend",
+    "ToolReturnInjectionConfig",
 ]

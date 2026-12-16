@@ -83,7 +83,7 @@ Aggregate event subscriptions are also supported; the manager expands them into 
 
 auth mode applies only to the closing event of an aggregate event; all other expanded events are notify.
 
-All 3 built-in modules currently subscribe in notify mode.
+All 4 built-in modules currently subscribe in notify mode.
 
 ## Built-in Modules
 
@@ -188,6 +188,38 @@ Behavior notes:
 - `confidence` is derived from `deny_reason` and expresses the certainty of the rejection-scenario classification: `policy_deny` → 0.9, `user_reject` → 0.75, missing or unknown → 0.6.
 - `analytic_name` / `description` are scenario-specific: `policy_deny` yields `Tool Permission Denied` with the description `PermissionInterruptRail denied the tool call to <tool> (policy deny)`; `user_reject` yields `Tool Permission Rejected` with the description `User rejected the tool call to <tool>`; missing or unknown scenarios fall back to the policy-deny wording.
 - `analytic_type_id: 1` maps to `analytic.type = "Rule"` in OCSF reports.
+
+### tool_return_injection
+
+Tool-return indirect prompt injection (IPI) detection module, disabled by default (enable it with `ssas.modules.tool_return_injection.enabled: true` in `config.yaml`). Complete `module.yaml` (`src/agent_ssas/core/detection_modules/tool_return_injection/module.yaml`):
+
+```yaml
+name: tool_return_injection
+display_name: "工具返回间接注入检测模块"
+enabled: false  # Disabled by default; enable explicitly
+event_version: "1.0"
+subscribed_events:
+  - "tool_output"
+analytic_type_id: 1
+
+plugins:
+  - type: data_modeling
+    name: BlankDataModeler
+    model_type: blank
+  - type: threat_analysis
+    name: ToolReturnInjectionAnalyzer
+    expected_model_type: blank
+```
+
+Behavior notes:
+
+- Subscribes to `tool_output` (notify mode). After `agent_preprocessor` processing, `event_node.output_content` holds the tool-return text (`payload.content.tool_result` is extracted into that field). The analyzer hands it to `agent_shield.detection.ToolReturnInjectionBackend`, which runs the **five-step defense flow**: ① L0 de-obfuscation (NFKC normalization / zero-width stripping / Base64·hex decoding / carrier detection) → ② three-layer detection (110-rule L1 engine + JEV model + LLM semantic review; `security` mode runs all layers and fuses, `efficiency` mode short-circuits) → ④ noisy-or fusion verdict (block≥0.50 / review≥0.42; hard-block single rule w≥0.65) → ⑤ disposition & sanitization (LOW passes through / MEDIUM extracts facts / HIGH summarizes without instructions / CRITICAL blocks), all wrapped in an `<untrusted_tool_output>` boundary before re-injection.
+- Depends on `agent_shield` (lazy import): the SDK flow runs when importable; otherwise the module **fails open** (logs a warning and allows, never blocks the runtime).
+- Offline by default: `jev_backend` / `llm_backend` are `builtin`, reading `models/jev.json` and `models/policy.json` under `agent_shield/detection/tool_return_injection/models/`; no network calls. Remote endpoints can be configured via `ToolReturnInjectionConfig.overrides`.
+- Report fields: `risk_type` is always `prompt_injection`; `risk_level` is the four-level verdict (safe / low / medium / high / critical); `risk_score` maps from the level (0 / 25 / 50 / 75 / 100); `evidence` carries `risk_source` (always `ToolReturnInjectionBackend`), `tool_name`, `rule_ids`, `rule_names`, `risk_score`, and `sanitized` (sanitized text to re-inject, truncated to 300 chars); `status` distinguishes `risk` (hit) / `no_risk` (detected, clean) / `skipped` (event not applicable) / `degraded` (detection incomplete, fail-open; `degraded_reason` included).
+- Default switch: `module.yaml` ships `enabled: false`, so the module is skipped (no plugin loading, no storage creation, no subscription). Enable it with `ssas.modules.tool_return_injection.enabled: true` in `config.yaml` to restore notify-mode subscription (existing modules such as `agent_moss` / `security_rail_detection` are unaffected).
+- `analytic_type_id: 1` maps to `analytic.type = "Rule"` in OCSF reports (detection is driven by the 110-rule L1 engine with JEV/LLM assistance).
+- Host integration: this module is a detect-only alerting lane; the verified gaps, the `content_replace` contract, and host-side reference implementations for the dual-channel "online block/sanitize + SSAS alerting" are described in the [Host-Integration Gap and Landing Guide](../how-to/tool-return-injection-host-integration-plan.md).
 
 ### test_detection
 

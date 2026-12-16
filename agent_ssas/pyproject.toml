@@ -27,6 +27,8 @@ test = [
     "pytest>=7.0",
     "pytest-asyncio>=0.21",
 ]
+# Install with the matching agent-shield wheel from the same build (docs/zh/how-to/run-tests.md).
+test-shield = ["agent-shield==0.1.0"]
 http = [
     "httpx>=0.27",
     "fastapi>=0.115",

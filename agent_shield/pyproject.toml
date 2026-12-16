@@ -46,6 +46,7 @@ package-dir = {"agent_shield" = "."}
 packages = [
     "agent_shield",
     "agent_shield.detection",
+    "agent_shield.detection.tool_return_injection",
     "agent_shield.tool_permission",
     "agent_shield.tool_permission.delguard",
     "agent_shield.tool_permission.fileguard",
@@ -74,6 +75,7 @@ packages = [
 [tool.setuptools.package-data]
 agent_shield = ["py.typed"]
 "agent_shield.tool_permission.runtime" = ["defaults.yaml"]
+"agent_shield.detection.tool_return_injection" = ["models/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -13,7 +13,7 @@
 | `intercepts/native_call/` | 原生系统调用 → 事件；包含进程守卫与 DLL 防护的接入 |
 | `intercepts/tool_output/` | 工具结果文本 → 内容检测 |
 | `tool_permission/` | 既有动作决策组件：toolguard / fileguard / netguard / hostguard / delguard，以及 `runtime` 授权复用 |
-| `detection/` | 内容检测引擎，输出提示词注入等概率性软信号 |
+| `detection/` | 内容检测引擎，输出提示词注入等概率性软信号（`RuleBased` / `LLM` / `API` / `LocalModel` 后端，及工具返回间接注入五步防御流 `ToolReturnInjectionBackend`，详见 `detection/tool_return_injection/README.md`） |
 | `foundation/agent-security-dll/native/windows/` | `process_guard.exe` 与 x64 / x86 Hook DLL 的 C/C++ 实现 |
 | `foundation/agent-security-dll/native/windows/guard/` | `agent_security_guard.dll` 的用户态防护实现 |
 

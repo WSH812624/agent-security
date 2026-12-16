@@ -1,0 +1,15 @@
+name: tool_return_injection
+display_name: "工具返回间接注入检测模块"
+enabled: false  # 默认关闭：需经 config.yaml 的 ssas.modules.tool_return_injection.enabled=true 显式开启
+event_version: "1.0"
+subscribed_events:
+  - "tool_output"        # notify 模式(默认),后台异步检测,不参与决策阻断
+analytic_type_id: 1
+
+plugins:
+  - type: data_modeling
+    name: BlankDataModeler
+    model_type: blank
+  - type: threat_analysis
+    name: ToolReturnInjectionAnalyzer
+    expected_model_type: blank

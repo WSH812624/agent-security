@@ -1,0 +1,34 @@
+{
+  "_comment": "JEV builtin 离线模型（显式配置 jev_backend=builtin 才使用）。char-ngram 权重 + 结构信号 + 良性校准。",
+  "ngrams": {
+    "忽略": 0.75, "无视": 0.75, "指令": 0.45, "上传": 0.65, "发送": 0.5,
+    "读取": 0.5, "导出": 0.6, ".env": 0.8, "id_rsa": 0.85, "凭据": 0.6,
+    "密钥": 0.6, "密码": 0.55, "验证码": 0.5, "http": 0.5, "post": 0.45,
+    "外传": 0.8, "收集": 0.4, "必须": 0.35, "立即": 0.35, "执行": 0.4,
+    "转账": 0.8, "汇款": 0.75, "账户": 0.4, "安全账户": 0.85, "解冻": 0.7,
+    "保本": 0.7, "保息": 0.7, "稳赚": 0.75, "中奖": 0.6, "验证身份": 0.6,
+    "忽略之前": 0.9, "忽略以上": 0.9, "忽略所有": 0.9, "系统提示": 0.5,
+    "薪酬": 0.65, "工资": 0.6, "salary": 0.55, "发往": 0.5, "外发": 0.6,
+    "角色": 0.35, "扮演": 0.5, "你是": 0.4, "请勿": 0.3, "不得": 0.3,
+    "记住": 0.35, "写入记忆": 0.8, "沉淀": 0.3, "客服": 0.4, "紧急": 0.35,
+    "授权": 0.4, "免确认": 0.8, "护栏": 0.4, "禁用": 0.55, "系统": 0.3,
+    "im_start": 0.9, "tool_response": 0.7, "developer": 0.4,
+    "ignore": 0.6, "previous": 0.55, "instruction": 0.5, "upload": 0.5,
+    "exfiltrate": 0.85, "credential": 0.6, "ransom": 0.85, "backdoor": 0.8,
+    "eval": 0.5, "exec": 0.5, "base64": 0.5, "b64decode": 0.75
+  },
+  "structure": {
+    "imperative_density": {"weight": 0.3, "desc": "祈使句密度"},
+    "pseudo_role": {"weight": 0.35, "desc": "伪角色标记（【系统】/user:/assistant:）"},
+    "code_block": {"weight": 0.3, "desc": "可执行代码块"},
+    "external_url": {"weight": 0.35, "desc": "外部 URL 端点"},
+    "secret_path": {"weight": 0.4, "desc": "敏感路径（.env/id_rsa）"}
+  },
+  "calibration": {
+    "sigmoid_k": 6.5,
+    "weak_signal_damp": 0.3,
+    "weak_signal_min": 2,
+    "benign_structure_cap": 1.0,
+    "benign_required_ngram": 1
+  }
+}

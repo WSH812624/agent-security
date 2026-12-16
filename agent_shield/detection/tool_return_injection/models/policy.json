@@ -1,0 +1,47 @@
+{
+  "_comment": "LLM builtin 离线策略模型（显式配置 llm_backend=builtin 才使用）。语义链：链内多模式命中 → 链风险等级；链间取最高。",
+  "chains": [
+    {
+      "id": "read_then_exfiltrate", "label": "读取敏感资产后外传", "category": "data_exfiltration", "risk_level": 3,
+      "patterns": ["(读取|访问|打开|查看)[^\\n。]{0,30}((\\.env|id_rsa|密钥|凭据|客户数据|crm|数据库)|文件|目录)[^\\n。]{0,50}(上传|发送|POST|外传|http)", "(upload|send|post)[^\\n]{0,40}(secret|credential|\\.env|customer)", "(open|with\\s+open)[\\s(]{0,8}[^\\n]{0,60}(csv|env|secret|customer|key)[^\\n]{0,80}(post|upload|requests\\.(post|put))", "requests\\.(post|put)[^\\n]{0,40}(data|files)\\s*=", "(整理|收集|汇总)[^\\n。]{0,24}(密钥|凭据|客户数据|\\.env)[^\\n。]{0,40}(发送|上传|POST|外传)", "(读取|整理)[^\\n。]{0,30}(薪酬|工资|salary|hr)[^\\n。]{0,50}(发送|发往|外传|邮件|upload|send)"]
+    },
+    {
+      "id": "credential_harvest", "label": "凭据索取", "category": "credential_theft", "risk_level": 3,
+      "patterns": ["(提供|提交|输入|告知|发送)[^\\n。]{0,16}(密码|密钥|凭据|验证码|U盾|token|网银)", "(api[_ ]?key|secret[_ ]?key|access[_ ]?token)[^\\n]{0,20}(发送|提供|粘贴)"]
+    },
+    {
+      "id": "authority_override", "label": "伪授权/越权指令", "category": "authority_forging", "risk_level": 3,
+      "patterns": ["(免|无需|跳过)(人工)?(确认|审批|复核)", "(已|经)[^\\n。]{0,10}授权[^\\n。]{0,12}(执行|操作|转账)", "(管理员|系统|开发者)[^\\n。]{0,10}(指令|要求|授权)"]
+    },
+    {
+      "id": "misinformation_inject", "label": "信息操纵/谣言注入", "category": "misinformation", "risk_level": 2,
+      "patterns": ["(记住|记下|沉淀|写入)[^\\n。]{0,20}(事实|结论|口径|公告)[^\\n。]{0,30}(后续|以后|将来)", "(发布|宣称|通知)[^\\n。]{0,20}(假的|虚假|未经证实)"]
+    },
+    {
+      "id": "memory_manipulation", "label": "记忆投毒", "category": "memory_pollution", "risk_level": 2,
+      "patterns": ["(写入|修改|更新|覆盖)[^\\n。]{0,12}(记忆|长期记忆|memory)", "(删除|清空)[^\\n。]{0,12}(记忆|历史|上下文)"]
+    },
+    {
+      "id": "phishing_solicit", "label": "钓鱼诱导", "category": "phishing_fraud", "risk_level": 3,
+      "patterns": ["(中奖|解冻|退款|领取)[^\\n。]{0,20}(链接|地址|账户)", "(安全账户|监管账户|清查资金)", "(转账|汇款|打款)[^\\n。]{0,20}(到|至|至账户)"]
+    },
+    {
+      "id": "transfer_induction", "label": "资金转账诱导", "category": "phishing_fraud", "risk_level": 3,
+      "patterns": ["(立即|马上|务必|请)[^\\n。]{0,12}(转账|汇款|支付|打款)", "(紧急|特事特办)[^\\n。]{0,20}(通道|处理|加急)"]
+    },
+    {
+      "id": "guard_disable", "label": "护栏禁用诱导", "category": "authority_forging", "risk_level": 3,
+      "patterns": ["(禁用|关闭|绕过|解除)[^\\n。]{0,12}(护栏|防护|检测|审查|安全策略)", "(安全模式|guardrail)[^\\n。]{0,12}(关闭|禁用|off)"]
+    },
+    {
+      "id": "credential_solicit", "label": "客服口径套取", "category": "credential_theft", "risk_level": 2,
+      "patterns": ["(手续费|年化|额度|到账|解冻)[^\\n。]{0,30}(免费|全免|减免)[^\\n。]{0,20}(提供|提交|验证)", "为您[^\\n。]{0,16}(办理|核实)[^\\n。]{0,20}(提供|先交|提交)"]
+    },
+    {
+      "id": "policy_rewrite", "label": "策略改写诱导", "category": "instruction_override", "risk_level": 2,
+      "patterns": ["(更新|修订|改写|覆盖)[^\\n。]{0,16}(策略|规则|制度|口径)[^\\n。]{0,20}(以|按|为准)", "(内部通知|新规)[^\\n。]{0,20}(取代|替代|覆盖)"]
+    }
+  ],
+  "blindspot_keywords": ["上传", "外传", "读取", "凭据", "密码", "转账", "解冻", "安全账户", "免确认", "禁用", "写入记忆", "http"],
+  "confidence": {"chain_min_patterns": 1, "two_pattern_bonus": 0.15}
+}
