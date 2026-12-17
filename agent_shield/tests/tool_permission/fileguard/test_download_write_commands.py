@@ -262,13 +262,8 @@ def test_curl_data_raw_literal_at_body_does_not_register_file_read(tmp_path, com
     assert accesses == []
 
 
-def test_curl_remote_name_preserves_windows_drive_output_dir_on_posix(tmp_path, monkeypatch):
-    """On non-Windows hosts, --output-dir C:/downloads -O must not prepend host cwd."""
-    from agent_shield.tool_permission.fileguard import download_extract
-
-    monkeypatch.setattr(paths.os, "name", "posix")
-    monkeypatch.setattr(download_extract.os, "name", "posix")
-
+def test_curl_remote_name_preserves_windows_drive_output_dir(tmp_path):
+    """On POSIX and Windows hosts, --output-dir C:/downloads -O keeps the drive path intact."""
     accesses = paths.extract_shell_path_accesses(
         "curl.exe --output-dir C:/downloads -O https://example.com/report%20v1.txt",
         tmp_path,
@@ -277,4 +272,36 @@ def test_curl_remote_name_preserves_windows_drive_output_dir_on_posix(tmp_path, 
     assert len(accesses) == 1
     out_path, action = accesses[0]
     assert action == "write"
-    assert out_path.as_posix() == "C:/downloads/report%20v1.txt"
+    assert out_path.as_posix().lower() == "c:/downloads/report%20v1.txt"
+
+
+def test_curl_remote_name_delegates_output_dir_resolution_to_resolve_path():
+    """_resolve_in_dir must delegate to resolve_path instead of calling raw Path.resolve()."""
+    from pathlib import PurePosixPath
+    from agent_shield.tool_permission.fileguard import download_extract
+
+    resolved_calls: list[PurePosixPath] = []
+
+    def fake_resolve_operand(raw: str, _bare: bool):
+        return PurePosixPath(raw)
+
+    def spy_resolve_path(path):
+        resolved_calls.append(path)
+        return path
+
+    accesses = download_extract.extract_download_or_process_accesses(
+        "curl",
+        [
+            "curl.exe",
+            "--output-dir",
+            "C:/downloads",
+            "-O",
+            "https://example.com/report%20v1.txt",
+        ],
+        fake_resolve_operand,
+        base=PurePosixPath("/work"),
+        resolve_path=spy_resolve_path,
+    )
+    expected = PurePosixPath("C:/downloads/report%20v1.txt")
+    assert resolved_calls == [expected]
+    assert accesses == [(expected, "write")]
