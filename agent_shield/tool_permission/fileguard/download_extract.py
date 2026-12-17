@@ -9,6 +9,7 @@ checks while extracting explicit output files, upload/input files, and
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -26,6 +27,7 @@ from .command_sets import (
 
 FileAction = Literal["read", "write", "exec"]
 OperandResolver = Callable[[str, bool], Path | None]
+PathResolver = Callable[[Path], Path]
 
 _URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]+://")
 _WIN_ABS_RE = re.compile(r"^[A-Za-z]:[\\/]")
@@ -182,16 +184,26 @@ def _append_file_url_read(
         out.append((path, "read"))
 
 
+def _default_resolve_path(path: Path) -> Path:
+    if os.name != "nt" and _WIN_ABS_RE.match(str(path)):
+        text = str(path).strip().strip('"').strip("'")
+        while len(text) > 3 and text.endswith(("\\", "/")):
+            text = text[:-1]
+        return Path(text)
+    return path.resolve()
+
+
 def _resolve_in_dir(
     name: str | None,
     target_dir: Path | None,
     resolve_operand: OperandResolver,
     *,
     literal_name: bool = False,
+    resolve_path: PathResolver = _default_resolve_path,
 ) -> Path | None:
     if name:
         if literal_name and target_dir is not None:
-            return (target_dir / name).resolve()
+            return resolve_path(target_dir / name)
         candidate = str(target_dir / name) if target_dir is not None else name
         return resolve_operand(candidate, True)
     return target_dir
@@ -363,6 +375,7 @@ def _finalize_curl_outputs(
     state: _CurlState,
     resolve_operand: OperandResolver,
     base: Path | None,
+    resolve_path: PathResolver = _default_resolve_path,
 ) -> list[tuple[Path, FileAction]]:
     target_dir = state.output_dir if state.output_dir is not None else base
     for output_tok in state.explicit_outputs:
@@ -371,7 +384,7 @@ def _finalize_curl_outputs(
             continue
         is_abs = Path(cleaned).is_absolute() or bool(_WIN_ABS_RE.match(cleaned))
         if state.output_dir is not None and not is_abs:
-            path = _resolve_in_dir(cleaned, state.output_dir, resolve_operand)
+            path = _resolve_in_dir(cleaned, state.output_dir, resolve_operand, resolve_path=resolve_path)
             if path is not None:
                 state.out.append((path, "write"))
         else:
@@ -384,6 +397,7 @@ def _finalize_curl_outputs(
                     target_dir,
                     resolve_operand,
                     literal_name=True,
+                    resolve_path=resolve_path,
                 )
                 if path is not None:
                     state.out.append((path, "write"))
@@ -396,6 +410,7 @@ def _extract_curl(
     tokens: list[str],
     resolve_operand: OperandResolver,
     base: Path | None,
+    resolve_path: PathResolver = _default_resolve_path,
 ) -> list[tuple[Path, FileAction]]:
     state = _CurlState()
     idx = 1
@@ -428,7 +443,7 @@ def _extract_curl(
         if _is_remote_url(raw):
             state.urls.append(raw)
         idx += 1
-    return _finalize_curl_outputs(state, resolve_operand, base)
+    return _finalize_curl_outputs(state, resolve_operand, base, resolve_path=resolve_path)
 
 
 def _parse_wget_short_group(bare: str) -> tuple[bool, str | None]:
@@ -585,6 +600,7 @@ def extract_download_or_process_accesses(
     resolve_operand: OperandResolver,
     *,
     base: Path | None,
+    resolve_path: PathResolver = _default_resolve_path,
 ) -> list[tuple[Path, FileAction]]:
     """Extract file accesses for registered download / process-redirect tools."""
     if cmd0 in _PS_WEB_CMDS:
@@ -594,7 +610,7 @@ def extract_download_or_process_accesses(
     if cmd0 == "start-bitstransfer":
         return _extract_bits_transfer(tokens, resolve_operand)
     if cmd0 == "curl":
-        return _extract_curl(tokens, resolve_operand, base)
+        return _extract_curl(tokens, resolve_operand, base, resolve_path=resolve_path)
     if cmd0 == "wget":
         return _extract_wget(tokens, resolve_operand, base)
     if cmd0 == "certutil":

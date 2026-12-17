@@ -688,6 +688,7 @@ def _path_aware_one_segment(
             tokens,
             lambda tok, bare: _resolve_shell_operand(tok, base, shell_type, bare=bare),
             base=base,
+            resolve_path=resolve_extract_path,
         )
         return list(dict.fromkeys(accesses)), None
     path_tokens: list[tuple[Path, int]] = []

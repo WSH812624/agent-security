@@ -260,3 +260,21 @@ def test_curl_data_raw_literal_at_body_does_not_register_file_read(tmp_path, com
     """curl --data-raw sends literal content; leading '@' must not register a local read."""
     accesses = paths.extract_shell_path_accesses(command, tmp_path, shell_type="bash")
     assert accesses == []
+
+
+def test_curl_remote_name_preserves_windows_drive_output_dir_on_posix(tmp_path, monkeypatch):
+    """On non-Windows hosts, --output-dir C:/downloads -O must not prepend host cwd."""
+    from agent_shield.tool_permission.fileguard import download_extract
+
+    monkeypatch.setattr(paths.os, "name", "posix")
+    monkeypatch.setattr(download_extract.os, "name", "posix")
+
+    accesses = paths.extract_shell_path_accesses(
+        "curl.exe --output-dir C:/downloads -O https://example.com/report%20v1.txt",
+        tmp_path,
+        shell_type="powershell",
+    )
+    assert len(accesses) == 1
+    out_path, action = accesses[0]
+    assert action == "write"
+    assert out_path.as_posix() == "C:/downloads/report%20v1.txt"
