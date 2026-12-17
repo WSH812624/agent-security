@@ -324,6 +324,7 @@ class InferencePrivacyProxy:
         peer_addr = client_writer.get_extra_info('peername')
         self._log(f"[{conn_id}] New HTTP connection from {peer_addr or 'unknown'}")
 
+        target_writer: asyncio.StreamWriter | None = None
         try:
             request_data = await client_reader.read(65536)
             if not request_data:
@@ -470,11 +471,27 @@ class InferencePrivacyProxy:
                 logger.debug("[%s] Failed to send error response: %s", conn_id, exc)
         finally:
             self._log(f"[{conn_id}] Connection closed")
+            # 先对两端都发起 close()，再分别等待收尾。
+            # 如果先 await 一端的 wait_closed() 再关另一端，
+            # 等待期间被取消会导致另一端的 close() 被跳过。
+            if target_writer is not None:
+                try:
+                    target_writer.close()
+                except Exception as exc:
+                    logger.debug("[%s] Failed to close target writer: %s", conn_id, exc)
             try:
                 client_writer.close()
-                await client_writer.wait_closed()
             except Exception as exc:
                 logger.debug("[%s] Failed to close client writer: %s", conn_id, exc)
+            if target_writer is not None:
+                try:
+                    await target_writer.wait_closed()
+                except Exception as exc:
+                    logger.debug("[%s] Failed to await target writer close: %s", conn_id, exc)
+            try:
+                await client_writer.wait_closed()
+            except Exception as exc:
+                logger.debug("[%s] Failed to await client writer close: %s", conn_id, exc)
 
     async def start(self) -> None:
         if self._running:
