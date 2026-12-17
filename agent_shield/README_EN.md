@@ -13,7 +13,7 @@ An in-process security decision SDK (pure rules, no LLM calls, no network IO). I
 | `intercepts/native_call/` | Native system call → event; hosts the process guard and DLL guard integration |
 | `intercepts/tool_output/` | Tool result text → content detection |
 | `tool_permission/` | Existing action-decision components: toolguard / fileguard / netguard / hostguard / delguard, plus `runtime` grant reuse |
-| `detection/` | Content detection engine for prompt injection and similar soft signals |
+| `detection/` | Content detection engine for prompt injection and similar soft signals (`RuleBased` / `LLM` / `API` / `LocalModel` backends, plus the five-step tool-return injection defense flow `ToolReturnInjectionBackend`; see `detection/tool_return_injection/README.md`) |
 | `foundation/agent-security-dll/native/windows/` | C/C++ implementation of `process_guard.exe` and the x64 / x86 hook DLLs |
 | `foundation/agent-security-dll/native/windows/guard/` | User-mode implementation of `agent_security_guard.dll` |
 

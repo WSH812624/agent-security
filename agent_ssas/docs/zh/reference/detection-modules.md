@@ -83,7 +83,7 @@ plugins:                          # 必需,须同时包含以下两类插件
 
 auth 模式只作用在聚合事件的结束事件上，其余展开事件均为 notify。
 
-当前 3 个内置模块均以 notify 模式订阅。
+当前 4 个内置模块均以 notify 模式订阅。
 
 ## 内置模块
 
@@ -188,6 +188,38 @@ plugins:
 - `confidence` 由 `deny_reason` 推导，表示「拒绝场景分类」的确定性：`policy_deny` → 0.9，`user_reject` → 0.75，缺失或未知 → 0.6。
 - `analytic_name` / `description` 按场景定制：`policy_deny` 为 `Tool Permission Denied`，描述为 `PermissionInterruptRail denied the tool call to <tool> (policy deny)`；`user_reject` 为 `Tool Permission Rejected`，描述为 `User rejected the tool call to <tool>`；缺失或未知场景回退到策略拒绝的文案。
 - `analytic_type_id: 1` 在 OCSF 报告中映射为 `analytic.type = "Rule"`。
+
+### tool_return_injection
+
+工具返回间接提示词注入（Indirect Prompt Injection, IPI）检测模块，默认禁用（需经 `config.yaml` 的 `ssas.modules.tool_return_injection.enabled: true` 显式开启）。完整 `module.yaml`（`src/agent_ssas/core/detection_modules/tool_return_injection/module.yaml`）：
+
+```yaml
+name: tool_return_injection
+display_name: "工具返回间接注入检测模块"
+enabled: false  # 默认关闭，需显式开启
+event_version: "1.0"
+subscribed_events:
+  - "tool_output"
+analytic_type_id: 1
+
+plugins:
+  - type: data_modeling
+    name: BlankDataModeler
+    model_type: blank
+  - type: threat_analysis
+    name: ToolReturnInjectionAnalyzer
+    expected_model_type: blank
+```
+
+行为说明：
+
+- 订阅 `tool_output`（notify 模式）。事件经 `agent_preprocessor` 处理后，`event_node.output_content` 即工具返回文本（`payload.content.tool_result` 被抽取到该字段），分析器将其交给 `agent_shield.detection.ToolReturnInjectionBackend` 执行**五步防御流**：① L0 混淆去除（NFKC 归一 / 零宽剥离 / Base64·hex 解码 / 载体识别）→ ② 三层检测（L1 规则引擎 110 条 + JEV 模型判别 + LLM 语义复核，`security` 模式全执行融合、`efficiency` 模式串行短路）→ ④ noisy-or 融合裁决（block≥0.50 / review≥0.42，硬拦截单规则 w≥0.65）→ ⑤ 处置净化（LOW 原文放行 / MEDIUM 抽取保事实 / HIGH 摘要丢指令 / CRITICAL 阻断），统一以 `<untrusted_tool_output>` 边界封装后回注。
+- 依赖 `agent_shield`（惰性导入）：导入成功走 SDK 五步流；`agent_shield` 不可用时 **fail-open**（记录告警并放行，不阻断运行时）。
+- 默认离线：`jev_backend` / `llm_backend` 均为 `builtin`，读取 `agent_shield` 包内 `detection/tool_return_injection/models/` 的 `jev.json`、`policy.json`，无网络调用；远端模型可经 `ToolReturnInjectionConfig.overrides` 覆盖。
+- 报告口径：`risk_type` 固定为 `prompt_injection`；`risk_level` 取五步流四级裁决（safe / low / medium / high / critical）；`risk_score` 由等级映射（0 / 25 / 50 / 75 / 100）；`evidence` 携带 `risk_source`（固定 `ToolReturnInjectionBackend`）、`tool_name`、`rule_ids`、`rule_names`、`risk_score` 与 `sanitized`（净化后回注文本，截断 300 字符）；`status` 区分 `risk`（命中）/ `no_risk`（检测完成无风险）/ `skipped`（事件不适用）/ `degraded`（检测未完成·fail-open，附 `degraded_reason`）。
+- 默认开关：`module.yaml` 的 `enabled: false` 默认禁用——不加载插件、不创建存储、不注册订阅；经 `config.yaml` 的 `ssas.modules.tool_return_injection.enabled: true` 显式开启后恢复 notify 模式订阅（既有 `agent_moss` / `security_rail_detection` 等模块不受影响）。
+- `analytic_type_id: 1` 在 OCSF 报告中映射为 `analytic.type = "Rule"`（发现者为 L1 规则引擎 110 条 + JEV/LLM 辅助的内容检测）。
+- 宿主集成：本模块为 detect-only 告警链路；"在线阻断/净化 + SSAS 告警"双通道的已核实差距、`content_replace` 契约与宿主侧参考实现见[宿主集成差距与落地指引](../how-to/tool-return-injection-host-integration-plan.md)。
 
 ### test_detection
 

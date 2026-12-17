@@ -36,6 +36,7 @@ COMPONENTS = {
 package_data = {
     "agent_shield": ["py.typed"],
     "agent_shield.tool_permission.runtime": ["defaults.yaml"],
+    "agent_shield.detection.tool_return_injection": ["models/*.json"],
     "agent_ssas": ["**/*.yaml"],
     "agent_security_dll": ["bin/*/*.dll", "bin/*/*.exe", "bin/*/*.manifest.json"],
     "jiuwenbox": ["configs/*.yaml"],

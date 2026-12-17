@@ -29,6 +29,33 @@ uv pip install -e ".[http]"
 uv pip install -e ".[test,http]"
 ```
 
+### 工具返回注入：独立安装与跨组件测试
+
+`agent-ssas[test,http]` 不要求安装 AgentShield。未安装时，分析器对有效工具输出返回
+`degraded` 并记录缺失原因。下列测试文件中 5 项仍会执行，只有 4 项需要真实后端的测试跳过。
+完整验证请额外启用 `test-shield`。从 `agent_ssas` 目录安装同一源码版本的两个组件：
+
+```bash
+uv pip install -e ".[test,http,test-shield]" -e ../agent_shield
+```
+
+独立 wheel 验证时，在仓外准备两个干净的虚拟环境，清除 `PYTHONPATH`，将本目录的
+`tests/` 和 `pyproject.toml` 复制到测试目录。将同一次构建的两个 wheel 放入 `wheels/`，
+不要混用同版本的旧包或根聚合包。分别在两个环境中执行对应的安装命令：
+
+```bash
+# 环境 A：不安装后端，验证真实降级
+uv pip install "./wheels/agent_ssas-0.1.0-py3-none-any.whl[test,http]"
+# 环境 B：安装含 ToolReturnInjectionBackend 的后端，9 项均应通过，无跳过
+uv pip install "./wheels/agent_ssas-0.1.0-py3-none-any.whl[test,http,test-shield]" ./wheels/agent_shield-0.1.0-py3-none-any.whl
+```
+
+各环境均在测试目录执行（Windows 先设置 `$env:PYTHONUTF8 = '1'`）：
+
+```bash
+python -I -m pytest --import-mode=importlib -q -rs tests/agent_ssas/core/detection_modules/test_tool_return_injection.py
+```
+
 若使用 uv 运行脚本，可通过 `--extra` 指定扩展，例如：
 
 ```bash

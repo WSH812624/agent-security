@@ -29,6 +29,35 @@ Both extras can also be installed together:
 uv pip install -e ".[test,http]"
 ```
 
+### Tool return injection: standalone and cross-component tests
+
+`agent-ssas[test,http]` does not require AgentShield. Without it, valid tool output produces
+`degraded` with a reason. Five tests in the file below still run; only the four cases requiring
+the real backend skip. For full coverage, enable `test-shield` and install both components
+from the same revision. From `agent_ssas`, run:
+
+```bash
+uv pip install -e ".[test,http,test-shield]" -e ../agent_shield
+```
+
+To verify standalone wheels, use two clean virtual environments outside the repository, unset
+`PYTHONPATH`, and copy this directory's `tests/` and `pyproject.toml` into a test directory.
+Put both wheels from the same build in `wheels/`. Avoid older builds with the same version or
+the aggregate package. Run the corresponding install command in each environment:
+
+```bash
+# Environment A: verify degradation with no backend installed
+uv pip install "./wheels/agent_ssas-0.1.0-py3-none-any.whl[test,http]"
+# Environment B: install the backend with ToolReturnInjectionBackend; expect 9 passes, no skips
+uv pip install "./wheels/agent_ssas-0.1.0-py3-none-any.whl[test,http,test-shield]" ./wheels/agent_shield-0.1.0-py3-none-any.whl
+```
+
+Run in the test directory in each environment (on Windows, first set `$env:PYTHONUTF8 = '1'`):
+
+```bash
+python -I -m pytest --import-mode=importlib -q -rs tests/agent_ssas/core/detection_modules/test_tool_return_injection.py
+```
+
 To run scripts with uv, specify extras via `--extra`, for example:
 
 ```bash
